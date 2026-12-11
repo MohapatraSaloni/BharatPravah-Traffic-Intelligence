@@ -198,27 +198,14 @@ Vehicle and person detections are aggregated separately for each approach.
 The approach-wise vehicle count is:
 
 ```math
-N_i(t)=
-\sum_{j=1}^{M_t}
-\mathbb{1}
-\left[
-A(d_j)=i
-\land
-\operatorname{class}(d_j)\in\mathcal{C}_v
-\right]
+N_i(t)=\sum_{j=1}^{M_t}\mathbf{1}\left(A(d_j)=i \land c_j\in\mathcal{C}_v\right)
 ```
 
 The person-detection count is:
 
+
 ```math
-P_i(t)=
-\sum_{j=1}^{M_t}
-\mathbb{1}
-\left[
-A(d_j)=i
-\land
-\operatorname{class}(d_j)=\text{person}
-\right]
+P_i(t)=\sum_{j=1}^{M_t}\mathbf{1}\left(A(d_j)=i \land c_j=\text{person}\right)
 ```
 
 Here, $M_t$ is the number of detections in the selected frame and $\mathcal{C}_v$ is the set of vehicle classes.
