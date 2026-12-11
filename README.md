@@ -1,320 +1,402 @@
 # BharatPravah
 ## Computer-Vision-Based Traffic Intelligence and Adaptive Signal-Timing Decision Support
 
-**BharatPravah** is a modular, vision-based traffic monitoring and signal-timing decision-support prototype that converts recorded intersection videos into approach-wise traffic measurements, adaptive green-time recommendations, and short-horizon congestion forecasts.
+BharatPravah is a computer-vision-based traffic monitoring and signal-timing decision-support prototype that transforms recorded intersection videos into structured, approach-wise traffic observations.
 
-The system integrates object detection, spatial Region-of-Interest (ROI) mapping, traffic-state estimation, constrained timing allocation, machine-learning-based forecasting, and a FastAPI monitoring interface.
+The system integrates YOLO-based road-user detection, spatial Region-of-Interest (ROI) analysis, traffic-state estimation, constrained green-time recommendation, and machine-learning-based congestion forecasting. A FastAPI backend exposes these outputs through a web-based monitoring dashboard.
 
-Rather than treating an intersection as a single observation region, BharatPravah spatially associates detected road users with configured approaches, enabling localized traffic analysis and demand estimation.
+The central design principle is to move beyond intersection-wide vehicle counting and associate detected road users with individual approaches, enabling localized traffic analysis and demand-based timing recommendations.
 
 ---
 
-## 1. Problem Statement
+## 1. Project Overview
 
-Fixed-time traffic signal schedules operate with predetermined green-time allocations, which may not reflect changing traffic demand across intersection approaches.
+### Problem
 
-BharatPravah explores a computer-vision-based alternative in which traffic observations extracted from video are converted into structured approach-level measurements. These measurements are used to generate periodically updated green-time recommendations while a separate forecasting module estimates short-term congestion trends.
+Fixed-time traffic signals use predetermined green-time allocations, which may not reflect changing traffic demand across intersection approaches.
 
-The central engineering challenge is to connect the following stages into a coherent pipeline:
+BharatPravah explores a vision-based decision-support approach in which video observations are converted into approach-level traffic measurements. These measurements are used to estimate congestion and recommend green-time allocations within configured timing constraints.
 
-- Visual detection of vehicles and other road users.
-- Spatial association of detections with individual intersection approaches.
-- Estimation of traffic density and congestion.
-- Translation of estimated demand into constrained signal-timing recommendations.
-- Short-horizon congestion forecasting.
-- Visualization and retrieval of system outputs through a monitoring interface.
+A separate forecasting module estimates short-horizon congestion using historical traffic metrics.
 
-## 2. System Overview
+### System Objectives
 
-BharatPravah follows a modular, multi-site processing architecture. Each configured site is associated with a recorded traffic video and its corresponding approach-level ROI definitions.
+- Detect vehicles and other road users from recorded intersection videos.
+- Associate detections with individual approaches using spatial ROI mapping.
+- Estimate approach-wise vehicle counts, density, and congestion.
+- Generate periodically updated green-time recommendations.
+- Forecast congestion approximately 30 seconds ahead using a Random Forest model.
+- Expose detection, analytics, recommendations, and forecasts through a FastAPI monitoring interface.
 
-The application consists of five principal layers:
+### Key Capabilities
 
-| Layer | Component | Responsibility |
-|---|---|---|
-| 1 | Video acquisition | Frame reading, resizing, and buffering |
-| 2 | Visual perception | YOLO-based road-user detection |
-| 3 | Spatial and traffic analytics | ROI mapping, count aggregation, density, and congestion estimation |
-| 4 | Decision and forecasting | Green-time recommendation and independent congestion prediction |
-| 5 | Application interface | FastAPI endpoints and web-based monitoring dashboard |
+| Component | Capability |
+|---|---|
+| Computer vision | YOLO-based vehicle and person detection |
+| Spatial analysis | Bounding-box-centre-based approach association |
+| Traffic analytics | Vehicle counts, density, and normalized congestion |
+| Decision support | Constrained, smoothed green-time recommendations |
+| Forecasting | Independent 30-second congestion prediction |
+| Application layer | FastAPI endpoints and browser-based dashboard |
+| Benchmarking | CPU ONNX inference comparison of lightweight YOLO variants |
 
-### 2.1 System Architecture
+---
+
+## 2. System Architecture
+
+BharatPravah follows a modular, multi-site processing architecture. Each configured site has its own recorded video input and site-specific ROI definitions.
+
+The architecture separates visual perception, spatial traffic analytics, timing recommendation, forecasting, and application delivery.
+
+### 2.1 End-to-End Processing Architecture
 
 ```mermaid
 flowchart TB
-    subgraph INPUT["1. VIDEO INPUT"]
-        A["Configured intersection videos<br/>Bengaluru · Delhi · Kolkata"]
-    end
+    A["RECORDED INTERSECTION VIDEO<br/>Bengaluru / Delhi / Kolkata"]
+    B["VIDEO ACQUISITION<br/>OpenCV VideoCapture"]
+    C["FRAME BUFFERING<br/>Threaded latest-frame reader"]
+    D["FRAME PREPROCESSING<br/>Resize to 960 x 540<br/>Process every second frame"]
+    E["OBJECT DETECTION<br/>YOLOv8n<br/>Confidence threshold: 0.35"]
+    F["DETECTION OUTPUT<br/>Class, confidence, bounding box"]
+    G["SPATIAL ASSOCIATION<br/>Bounding-box centre extraction<br/>Approach-wise ROI mapping"]
+    H["TRAFFIC-STATE ESTIMATION<br/>Count aggregation and temporal averaging<br/>Density and congestion calculation"]
+    I["FASTAPI SERVICE LAYER<br/>Detection, metrics, recommendation and forecast APIs"]
+    J["WEB MONITORING DASHBOARD<br/>Annotated video and analytical outputs"]
 
-    subgraph VISION["2. VIDEO PROCESSING AND PERCEPTION"]
-        B["OpenCV Video Capture"]
-        C["Threaded Video Reader<br/>Latest-frame buffer"]
-        D["Frame Preprocessing<br/>Resize to 960 × 540"]
-        E["YOLOv8n Object Detection<br/>Confidence threshold: 0.35"]
-        F["Detection Records<br/>Class · Bounding Box · Confidence"]
-        A --> B --> C --> D --> E --> F
-    end
-
-    subgraph ANALYTICS["3. SPATIAL TRAFFIC ANALYTICS"]
-        G["Bounding-box Centre Extraction"]
-        H["Approach-wise ROI Association"]
-        I["Vehicle and Person Count Aggregation"]
-        J["Rolling Average<br/>10-observation window"]
-        K["Traffic Metrics<br/>Density · Congestion Score"]
-        F --> G --> H --> I --> J --> K
-    end
-
-    subgraph DECISION["4A. SIGNAL-TIMING RECOMMENDATION"]
-        L["Basic Demand Estimation<br/>Vehicles + 0.5 × Persons"]
-        M["Proportional Green-Time Allocation"]
-        N["Timing Constraints<br/>Minimum / Maximum Green"]
-        O["Temporal Smoothing<br/>Rounding and Cycle Correction"]
-        P["Approach-wise Green-Time<br/>Recommendation"]
-        K --> L --> M --> N --> O --> P
-    end
-
-    subgraph FORECAST["4B. INDEPENDENT CONGESTION FORECASTING"]
-        Q["Historical Traffic Metrics<br/>~60-second input history"]
-        R["12-Dimensional Feature Extraction"]
-        S["Random Forest Regressor"]
-        T["30-Second-Ahead<br/>Congestion Forecast"]
-        K --> Q --> R --> S --> T
-    end
-
-    subgraph DELIVERY["5. APPLICATION AND OUTPUT"]
-        U["FastAPI Service Layer"]
-        V["REST API Endpoints"]
-        W["Annotated MJPEG Video Stream"]
-        X["Web Monitoring Dashboard"]
-        P --> U
-        T --> U
-        F --> U
-        K --> U
-        U --> V
-        U --> W
-        V --> X
-        W --> X
-    end
-
-    classDef input fill:#e9f2ff,stroke:#4776a8,color:#172b4d
-    classDef vision fill:#eaf5ee,stroke:#4e8b66,color:#173c25
-    classDef analytics fill:#fff4df,stroke:#b58a3b,color:#49330e
-    classDef decision fill:#f1eaff,stroke:#8764b0,color:#35224b
-    classDef forecast fill:#fcecf2,stroke:#b66b89,color:#542339
-    classDef delivery fill:#e8f4f7,stroke:#4d8997,color:#173a43
-
-    class A input
-    class B,C,D,E,F vision
-    class G,H,I,J,K analytics
-    class L,M,N,O,P decision
-    class Q,R,S,T forecast
-    class U,V,W,X delivery
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    F --> G
+    G --> H
+    H --> I
+    I --> J
 ```
 
-**Architecture note:** The congestion-forecasting branch consumes historical traffic metrics independently of the signal-timing recommendation branch. Forecast predictions are not currently fed into the green-time allocation algorithm.
+The processing pipeline converts object-level detections into structured traffic measurements. These measurements are then consumed by the recommendation and forecasting modules.
+
+### 2.2 Application Modules
+
+| Module | Main responsibility |
+|---|---|
+| `video_stream.py` | Threaded video reading and latest-frame buffering |
+| `detector.py` | YOLO-based object detection |
+| `vision_runtime.py` | Per-site video and perception processing |
+| `metrics.py` | Spatial ROI association and traffic metrics |
+| `advisor.py` | Green-time recommendation logic |
+| `site_config.py` | Site-specific video and ROI configuration |
+| `ml_features.py` | Historical feature extraction |
+| `ml_layer.py` | Random Forest forecasting interface |
+| `main.py` | FastAPI application, endpoint routing, and dashboard delivery |
 
 ---
 
-## 3. End-to-End Processing Pipeline
+## 3. Video Acquisition and Visual Perception
 
 ### 3.1 Video Acquisition and Preprocessing
 
-The video acquisition layer uses OpenCV to read recorded MP4 intersection footage. A separate threaded reader maintains a latest-frame buffer so that the processing loop can retrieve frames without waiting for the video-reading operation to complete.
+The acquisition layer uses OpenCV to read configured recorded MP4 videos.
+
+A threaded video reader maintains a latest-frame buffer, allowing the processing loop to retrieve the most recent available frame without waiting for the video-reading operation to complete.
 
 The preprocessing stage:
 
-- Resizes incoming frames to **960 × 540 pixels**.
+- Resizes frames to a fixed resolution of **960 x 540 pixels**.
 - Uses a latest-frame buffering strategy.
-- Processes every second frame for object detection.
+- Performs object detection on every second frame.
 - Updates traffic metrics approximately once per second.
 - Replays configured video footage when the end of a clip is reached.
 
-Frame sampling and resizing reduce the computational workload while maintaining a consistent input resolution for subsequent processing.
+Frame sampling and resizing reduce the computational workload while maintaining a consistent image size for the perception pipeline.
 
 ### 3.2 YOLO-Based Road-User Detection
 
-The visual perception layer uses the **YOLOv8n** object-detection model in the current application runtime.
+The current application runtime uses the **YOLOv8n** object-detection model.
 
-The detector processes selected frames and generates structured detection outputs containing:
+The detector processes selected frames and produces structured outputs containing:
 
 - Class identifier and class name.
 - Detection confidence.
 - Bounding-box coordinates.
 
-The road-user categories considered by the pipeline are:
+The considered road-user classes are:
 
 | Category | Classes |
 |---|---|
 | Vehicles | Car, motorcycle, bus, truck, bicycle |
 | Person | Person |
 
-The current runtime uses a confidence threshold of **0.35** and processes every second frame.
+The current runtime configuration uses:
 
-Detection outputs are passed to the spatial analysis module for approach-level association.
+| Parameter | Value |
+|---|---:|
+| Detector | YOLOv8n |
+| Confidence threshold | 0.35 |
+| Detection interval | Every 2nd frame |
+| Processing resolution | 960 x 540 |
 
-**Tracking limitation:** The current implementation performs frame-level object detection without persistent multi-object tracking. Consequently, observations across successive frames do not represent unique vehicle identities or continuous vehicle trajectories.
+The detection output is represented as a set of object-level observations:
 
-### 3.3 Spatial ROI-Based Intersection Analysis
+```text
+Detection = {
+    class_id,
+    class_name,
+    confidence,
+    bbox: [x1, y1, x2, y2]
+}
+```
 
-A central design component of BharatPravah is its approach-wise spatial association mechanism.
+**Tracking limitation:** The current perception pipeline performs frame-level object detection without persistent multi-object tracking. Detections across successive frames therefore do not represent unique vehicle identities or continuous vehicle trajectories.
 
-Instead of aggregating all detections across the entire video frame, the system defines rectangular Regions of Interest (ROIs) corresponding to individual intersection approaches.
+---
 
-For each detected object, the centre of its bounding box is calculated:
+## 4. Spatial ROI-Based Traffic Analysis
 
-\[
-x_c=\frac{x_1+x_2}{2},\qquad
-y_c=\frac{y_1+y_2}{2}
-\]
+A central design element of BharatPravah is the spatial association of detected road users with individual intersection approaches.
 
-A detection is assigned to an approach when its centre lies within the corresponding ROI boundaries.
+Instead of aggregating all detected objects across the entire frame, the system uses predefined rectangular Regions of Interest (ROIs) representing the approaches of an intersection.
 
-For a rectangular ROI associated with approach \(i\):
+### 4.1 Bounding-Box Centre Extraction
 
-\[
-R_i=(x_{\min}^{i},y_{\min}^{i},
+For a detected object with bounding-box coordinates $(x_1,y_1,x_2,y_2)$, its centre is calculated as:
+
+```math
+x_c = \frac{x_1+x_2}{2},
+\qquad
+y_c = \frac{y_1+y_2}{2}
+```
+
+### 4.2 Approach-Wise ROI Association
+
+For approach $i$, define its rectangular ROI as:
+
+```math
+R_i =
+(x_{\min}^{i},y_{\min}^{i},
 x_{\max}^{i},y_{\max}^{i})
-\]
+```
 
-The assignment rule is:
+A detection is associated with an approach when its bounding-box centre lies within that approach's ROI:
 
-\[
+```math
 A(d_j)=
 \begin{cases}
-i, & (x_c,y_c)\in R_i\\
+i, & (x_{c,j},y_{c,j})\in R_i \\
 \varnothing, & \text{otherwise}
 \end{cases}
-\]
+```
 
-This produces localized observations for each configured approach.
+The resulting association provides localized observations for each configured approach.
 
-The current demonstration configuration primarily considers two approaches, North and South, with site-specific ROI definitions.
+The current two-approach demonstration primarily considers **North** and **South**, with site-specific ROI coordinates.
 
-### 3.4 Traffic-State Estimation
+### 4.3 Detection Aggregation
 
-The traffic analytics layer converts spatially assigned detections into numerical indicators.
+Vehicle and person detections are aggregated separately for each approach.
 
-The primary measurements include:
+The approach-wise vehicle count is:
 
-- Approach-wise vehicle count.
+```math
+N_i(t)=
+\sum_{j=1}^{M_t}
+\mathbb{1}
+\left[
+A(d_j)=i
+\land
+\operatorname{class}(d_j)\in\mathcal{C}_v
+\right]
+```
+
+The person-detection count is:
+
+```math
+P_i(t)=
+\sum_{j=1}^{M_t}
+\mathbb{1}
+\left[
+A(d_j)=i
+\land
+\operatorname{class}(d_j)=\text{person}
+\right]
+```
+
+Here, $M_t$ is the number of detections in the selected frame and $\mathcal{C}_v$ is the set of vehicle classes.
+
+Each detection is assigned to at most one configured ROI by the current mapping function.
+
+---
+
+## 5. Traffic-State Estimation
+
+The traffic analytics module converts approach-wise detection observations into numerical indicators of traffic conditions.
+
+The primary metrics include:
+
+- Vehicle count.
 - Person-detection count.
 - Vehicle density.
 - Normalized congestion score.
 
-**Vehicle density**
+### 5.1 Temporal Averaging
 
-For approach \(i\), density is calculated as the number of detected vehicles divided by the pixel area of the corresponding ROI:
+Frame-level detections can fluctuate because of occlusion, intermittent visibility, and detection-confidence variations.
 
-\[
+To reduce short-term fluctuations, the system maintains a rolling averaging mechanism over the most recent **10 metric observations**.
+
+This produces a smoothed representation of approach-wise traffic counts before the congestion calculation.
+
+### 5.2 Vehicle Density
+
+For approach $i$, vehicle density is calculated as:
+
+```math
 \rho_i(t)=\frac{N_i(t)}{A_i}
-\]
+```
 
 where:
 
-- \(N_i(t)\) represents the vehicle count.
-- \(A_i\) represents the ROI area in pixels.
+- $N_i(t)$ is the observed vehicle count.
+- $A_i$ is the pixel area of the corresponding ROI.
 
-**Normalized congestion score**
+### 5.3 Normalized Congestion Score
 
-The congestion score is computed using the configured density threshold:
+The congestion score is computed using a configured density threshold:
 
-\[
+```math
 C_i(t)=
-\min\left(1,\frac{\rho_i(t)}{0.00012}\right)
-\]
+\min\left(
+1,\frac{\rho_i(t)}{0.00012}
+\right)
+```
 
-The resulting score is bounded between 0 and 1.
+The resulting score lies between 0 and 1.
 
-**Temporal smoothing**
+| Score range | Interpretation |
+|---|---|
+| Near 0 | Low estimated congestion |
+| Intermediate | Moderate estimated congestion |
+| Near 1 | High estimated congestion |
 
-To reduce fluctuations in consecutive detection observations, the traffic analytics module maintains a rolling average over the most recent ten metric observations.
+These values are prototype-specific image-space indicators. They are not calibrated physical measurements of road occupancy, traffic flow, or queue length.
 
-Traffic metrics are refreshed approximately once per second.
-
-The density and congestion values are prototype-specific image-space indicators. They are not calibrated measurements of physical road occupancy or traffic flow.
+Metrics are updated approximately once per second.
 
 ---
 
-## 4. Adaptive Signal-Timing Recommendation
+## 6. Adaptive Signal-Timing Recommendation
 
 The recommendation module transforms estimated approach-wise demand into a constrained green-time allocation.
 
-### 4.1 Basic Demand Estimation
+The current application runtime uses a basic vehicle/person-count-based demand formulation.
 
-The current application uses a basic demand formulation combining vehicle and person-detection counts:
+### 6.1 Basic Demand Estimation
 
-\[
+For approach $i$, the basic demand is:
+
+```math
 d_i=N_i+\lambda_pP_i
-\]
+```
 
 where:
 
-- \(N_i\) is the vehicle count for approach \(i\).
-- \(P_i\) is the person-detection count.
-- \(\lambda_p=0.5\) is the configured person-weighting factor.
+- $N_i$ represents the vehicle count.
+- $P_i$ represents the person-detection count.
+- $\lambda_p=0.5$ is the configured person-weighting factor.
 
-The person-weighting parameter is an experimental configuration value. Person detections are not necessarily equivalent to pedestrians waiting to cross.
+The person-weighting factor is an implementation setting. Person detections should not automatically be interpreted as pedestrians waiting to cross.
 
-### 4.2 Proportional Green-Time Allocation
+### 6.2 Proportional Green-Time Allocation
 
-Let \(T_c\) represent the configured green-time allocation budget. Initial green-time allocation is proportional to estimated demand:
+Let $T_c$ represent the configured green-time allocation budget.
 
-\[
-G_i^*=T_c
-\frac{d_i}{\sum_{k=1}^{n}d_k}
-\]
+The initial allocation for approach $i$ is proportional to its estimated demand:
+
+```math
+G_i^*=
+T_c\frac{d_i}{\sum_{k=1}^{n}d_k}
+```
 
 The current two-approach configuration uses a nominal allocation budget of **90 seconds**.
 
-### 4.3 Timing Constraints
+### 6.3 Timing Constraints
 
-The initial allocation is bounded using configured minimum and maximum green durations:
+The initial green-time allocation is bounded using configured minimum and maximum values:
 
-\[
-\tilde{G}_i=
+```math
+\widetilde{G}_i=
 \min\left(
 G_{\max},
 \max(G_{\min},G_i^*)
 \right)
-\]
+```
 
 The current configuration uses:
 
 | Parameter | Value |
 |---|---:|
-| Total allocation budget | 90 seconds |
-| Minimum green duration | 20 seconds |
-| Maximum green duration | 70 seconds |
+| Allocation budget | 90 seconds |
+| Minimum green | 20 seconds |
+| Maximum green | 70 seconds |
 | Recommendation update interval | Approximately 10 seconds |
 | Smoothing factor | 0.3 |
 
-Following the initial constraints, the allocations are normalized to preserve the total configured budget.
+Following the initial bounds, the allocation is normalized to preserve the total configured budget:
 
-### 4.4 Temporal Smoothing and Cycle Correction
+```math
+G_i^c=
+\frac{\widetilde{G}_i}
+{\sum_{k=1}^{n}\widetilde{G}_k}
+T_c
+```
 
-To reduce abrupt changes between consecutive recommendations, the module applies exponential smoothing:
+### 6.4 Temporal Smoothing
 
-\[
+To avoid abrupt changes between successive recommendations, exponential smoothing is applied when a previous allocation is available:
+
+```math
 G_i^{(t)}=
 (1-\alpha)G_i^{(t-1)}
 +\alpha G_i^c
-\]
+```
 
-where \(\alpha=0.3\).
+where $\alpha=0.3$.
 
-The resulting values are normalized, rounded to integer seconds, and corrected for any rounding residual so that the recommended allocations sum to the configured budget.
+The smoothed allocation is normalized, rounded to integer seconds, and corrected for the remaining rounding difference so that the integer recommendations sum to the configured budget.
 
-The final output includes approach-wise green-time values and an explanation of the estimated demand.
+### 6.5 Signal-Timing Workflow
 
-**Operational scope:** The recommendation engine produces decision-support outputs for review. It does not transmit timing commands to or actuate a physical traffic-signal controller. The prototype configuration is not a certified intersection signal plan and does not establish controller-level safety or clearance intervals.
+```mermaid
+flowchart TB
+    A["APPROACH-WISE TRAFFIC METRICS<br/>Vehicle and person counts"]
+    B["BASIC DEMAND ESTIMATION<br/>Vehicles + 0.5 x Persons"]
+    C["PROPORTIONAL ALLOCATION<br/>90-second budget"]
+    D["TIMING BOUNDING<br/>Minimum: 20 s<br/>Maximum: 70 s"]
+    E["BUDGET NORMALIZATION"]
+    F["TEMPORAL SMOOTHING<br/>Alpha = 0.3"]
+    G["INTEGER ROUNDING<br/>Residual cycle correction"]
+    H["FINAL GREEN-TIME RECOMMENDATION<br/>Approach-wise allocation"]
+
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    F --> G
+    G --> H
+```
+
+The recommendation is refreshed approximately every ten seconds and is exposed through the backend for operator review.
+
+**Operational scope:** The module generates decision-support recommendations. It does not transmit commands to or actuate physical traffic-signal controllers. The configured timing logic is not a certified signal plan and does not establish controller-level safety, clearance intervals, or intersection-specific traffic-engineering suitability.
 
 ---
 
-## 5. Experimental Multi-Metric Traffic-Demand Investigation
+## 7. Experimental Multi-Metric Demand Investigation
 
-In addition to the basic runtime demand formulation, BharatPravah investigates a composite traffic-demand representation intended to capture multiple aspects of intersection conditions.
+In addition to the basic runtime demand formulation, BharatPravah investigates a composite demand representation that combines multiple traffic indicators.
 
-The experimental formulation combines:
+The experimental formulation considers:
 
 1. Normalized congestion score.
 2. Queue-zone detections.
@@ -323,24 +405,24 @@ The experimental formulation combines:
 
 The composite demand index is:
 
-\[
+```math
 D_i=
 0.35C_i+
 0.30Q_i+
 0.20V_i+
 0.15P_i
-\]
+```
 
-where the components are normalized to the range \([0,1]\).
+The individual components are normalized to the interval $[0,1]$.
 
-| Component | Interpretation | Experimental normalization |
+| Component | Description | Experimental normalization |
 |---|---|---|
-| \(C_i\) | Congestion score | Existing normalized score |
-| \(Q_i\) | Queue-zone detections | Queue count divided by 8 and clipped |
-| \(V_i\) | PCU-weighted vehicle demand | PCU count divided by 20 and clipped |
-| \(P_i\) | Person detections | Person count divided by 10 and clipped |
+| $C_i$ | Congestion score | Existing normalized congestion value |
+| $Q_i$ | Queue-zone detections | Queue count / 8, clipped to 1 |
+| $V_i$ | PCU-weighted vehicle demand | PCU count / 20, clipped to 1 |
+| $P_i$ | Person detections | Person count / 10, clipped to 1 |
 
-### 5.1 Passenger Car Equivalent Weighting
+### 7.1 PCU-Weighted Vehicle Demand
 
 The experimental PCU calculation uses class-specific factors:
 
@@ -352,127 +434,165 @@ The experimental PCU calculation uses class-specific factors:
 | Truck | 3.7 |
 | Bicycle | 0.5 |
 
-PCU weighting provides a class-sensitive representation of detected vehicle demand.
+The PCU-weighted vehicle demand is calculated by summing the corresponding class weights over the detected vehicles.
 
-### 5.2 Validation Status
+### 7.2 Queue-Zone Analysis
 
-The composite demand formulation was evaluated using controlled synthetic traffic observations to examine its calculation and resulting allocation behaviour.
+A localized queue-zone ROI can be used to count detections whose bounding-box centres fall within the configured queue region.
 
-It is an experimental extension rather than a claim of complete integration into every site runtime and the monitoring dashboard.
+This provides an additional spatial indicator of traffic concentration near an approach.
 
-The selected weights and normalization constants are provisional experimental parameters, not standard traffic-engineering values. Queue-zone detections indicate objects within a configured region and should not be interpreted as a directly measured physical queue length.
+It does not measure physical queue length, vehicle stopping duration, or stationary-vehicle status.
 
-The relationship between overall vehicle count, PCU demand, and queue-zone count also requires further analysis to avoid double-counting correlated indicators.
+### 7.3 Experimental Status and Limitations
+
+The composite demand calculation was evaluated using controlled synthetic traffic observations to verify its computation and resulting allocation behaviour.
+
+It is an experimental extension and is **not established as fully integrated into every site runtime and the monitoring dashboard**.
+
+The selected weights and normalization constants are provisional experimental settings, not established traffic-engineering standards.
+
+Furthermore:
+
+- Congestion and PCU demand both depend on vehicle observations.
+- Queue-zone detections form a subset of broader approach observations.
+- Person detections may include motorcycle riders and are not necessarily equivalent to crossing demand.
+
+These correlations require further ablation and validation to avoid double-counting related traffic indicators.
 
 ---
 
-## 6. Independent Machine-Learning-Based Congestion Forecasting
+## 8. Independent Congestion Forecasting
 
-BharatPravah includes a separate short-horizon congestion-forecasting module based on a **Random Forest Regressor**.
+BharatPravah includes a separate machine-learning module for short-horizon congestion forecasting using a **Random Forest Regressor**.
 
-Unlike the signal-timing recommendation module, which uses current traffic observations, the forecasting component uses historical traffic metrics to estimate congestion over a future time window.
+Unlike the signal-timing recommendation module, which uses current traffic-demand measurements, the forecasting branch processes historical traffic metrics to predict subsequent congestion.
 
-### 6.1 Forecasting Workflow
+### 8.1 Forecasting Workflow
 
 ```mermaid
-flowchart TD
-    A["Historical Traffic Metrics"] --> B["Recent ~60-second History"]
-    B --> C["Feature Extraction"]
-    C --> D["12-Dimensional Feature Vector"]
-    D --> E["Random Forest Regressor"]
-    E --> F["Prediction Clipping"]
-    F --> G["30-Second-Ahead Congestion Forecast"]
-    G --> H["FastAPI Forecast Endpoint"]
-    H --> I["Dashboard Visualization"]
+flowchart TB
+    A["HISTORICAL TRAFFIC METRICS"]
+    B["RECENT HISTORY<br/>Approximately 60 seconds"]
+    C["FEATURE EXTRACTION<br/>12-dimensional feature vector"]
+    D["RANDOM FOREST REGRESSOR<br/>200 estimators<br/>Maximum depth: 12"]
+    E["PREDICTION CLIPPING<br/>Range: 0 to 1"]
+    F["CONGESTION FORECAST<br/>30-second prediction horizon"]
+    G["FASTAPI FORECAST ENDPOINT"]
+    H["DASHBOARD VISUALIZATION"]
+
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    F --> G
+    G --> H
 ```
 
-### 6.2 Feature Engineering
+### 8.2 Feature Engineering
 
-The forecasting implementation uses a 12-dimensional feature vector covering the two configured approaches.
+The forecasting implementation constructs a 12-dimensional feature vector across the two configured approaches.
 
-The feature groups comprise:
+The feature groups include:
 
-- Current congestion score.
-- Rolling mean congestion score.
-- Rolling mean vehicle count.
-- Rolling maximum vehicle count.
-- Congestion-score trend.
-- Vehicle-count trend.
+| Feature group | Description |
+|---|---|
+| Current congestion | Latest congestion score |
+| Mean congestion | Rolling mean over recent observations |
+| Mean vehicle count | Rolling mean of vehicle counts |
+| Maximum vehicle count | Rolling maximum of vehicle counts |
+| Congestion trend | Recent change in congestion score |
+| Vehicle-count trend | Recent change in vehicle count |
 
-The features are constructed for both approaches using recent traffic history.
+Each feature group contains one value per approach.
 
-### 6.3 Model Configuration
+### 8.3 Model Configuration
 
 | Parameter | Configuration |
 |---|---|
 | Model | RandomForestRegressor |
-| Number of estimators | 200 |
-| Maximum tree depth | 12 |
+| Number of trees | 200 |
+| Maximum depth | 12 |
 | Random state | 42 |
-| Historical input | Approximately 60 seconds |
-| Prediction horizon | 30 seconds |
-| Output range | [0, 1] |
+| Historical lookback | 60 seconds |
+| Forecast horizon | 30 seconds |
+| Prediction range | [0, 1] |
 
-The model generates an approach-wise congestion estimate for the subsequent 30-second horizon. Predictions are clipped to the interval \([0,1]\) before being returned by the forecasting service.
+The prediction target represents the average congestion score over the subsequent 30-second horizon rather than a single future instant.
 
-The model requires sufficient traffic history and an available trained model file. The backend handles unavailable-model and insufficient-history conditions separately from the main vision pipeline.
+Predictions are clipped to the range $[0,1]$ before being returned by the forecasting service.
 
-**Forecasting evaluation limitation:** The training implementation uses a random train-test split despite constructing samples from overlapping time windows. Temporally related samples may therefore appear in both subsets. A chronological split is required before making reliable claims about forecasting generalization. Held-out MAE and RMSE values are not currently reported.
+The model requires sufficient historical observations and an available trained model artifact.
+
+### 8.4 Forecasting Evaluation Limitation
+
+The training implementation uses a random 80:20 train-test split despite constructing samples from overlapping temporal windows. Related observations may therefore appear in both training and test subsets.
+
+A chronological train-test split is required for more reliable assessment of generalization.
+
+Forecasting accuracy has not been established through reported held-out MAE or RMSE measurements.
+
+**Architectural distinction:** The forecasting branch operates independently of the green-time recommendation algorithm. Its predicted congestion values are exposed through a separate backend endpoint and are not currently used to calculate green-time allocations.
 
 ---
 
-## 7. Backend and Application Interface
+## 9. Backend and Dashboard Architecture
 
-The application backend is built using **FastAPI**, which exposes system outputs through HTTP endpoints.
+The application backend is implemented using **FastAPI**.
 
-The backend initializes the configured site runtimes and provides access to detection results, traffic metrics, timing recommendations, video streams, and forecasting outputs.
+It initializes the configured site runtimes and provides API access to the outputs of the visual processing, traffic analytics, recommendation, and forecasting modules.
 
-### 7.1 API Endpoints
+### 9.1 API Endpoints
 
 All site-specific endpoints accept a `site_id` query parameter.
 
-| Method | Endpoint | Description |
+| Method | Endpoint | Responsibility |
 |---|---|---|
-| GET | `/` | Backend status and configured sites |
-| GET | `/detections?site_id=blr` | Latest object detections |
-| GET | `/metrics?site_id=blr` | Latest approach-wise traffic metrics |
+| GET | `/` | Backend status and configured site identifiers |
+| GET | `/detections?site_id=blr` | Latest object-detection results |
+| GET | `/metrics?site_id=blr` | Approach-wise traffic metrics |
 | GET | `/recommendation?site_id=blr` | Green-time recommendation and demand information |
-| GET | `/ml/predict?site_id=blr` | 30-second congestion forecast |
+| GET | `/ml/predict?site_id=blr` | Short-horizon congestion forecast |
 | GET | `/stream/detect?site_id=blr` | Annotated MJPEG video stream |
-| GET | `/ui` | Browser-based monitoring dashboard |
+| GET | `/ui` | Web monitoring dashboard |
 | GET | `/docs` | Interactive FastAPI API documentation |
 
-### 7.2 Dashboard Capabilities
+### 9.2 Dashboard Functionality
 
-The web dashboard provides a consolidated view of the monitoring pipeline.
+The monitoring interface consolidates outputs from the application modules.
 
-Its primary capabilities include:
+Its main capabilities include:
 
 - Configured site selection.
-- Annotated traffic-video visualization.
+- Annotated video-stream visualization.
 - Vehicle and person-detection information.
 - Approach-wise traffic metrics.
 - Congestion-score visualization.
-- Green-time recommendations.
+- Green-time recommendation display.
 - Recommendation explanations.
-- Short-horizon congestion forecasts when the model and sufficient history are available.
+- Congestion forecast visualization when the model and sufficient history are available.
 
-The dashboard receives data through the FastAPI service layer, keeping the processing modules separate from the presentation layer.
+The dashboard communicates with the FastAPI backend, separating processing logic from application presentation.
 
 ---
 
-## 8. Experimental Evaluation
+## 10. Experimental Evaluation and Detector Benchmarking
 
-BharatPravah includes a separate CPU-based ONNX inference benchmark to compare the runtime characteristics of lightweight YOLO model variants.
+A separate CPU-based ONNX inference benchmark compared four lightweight YOLO detector variants.
 
-The benchmark used:
+### 10.1 Benchmark Configuration
 
-- 190 measured frames.
-- Input resolution of 640 pixels.
-- Confidence threshold of 0.25.
-- CPU-based ONNX inference.
+| Parameter | Setting |
+|---|---|
+| Execution environment | CPU |
+| Inference format | ONNX |
+| Number of measured frames | 190 |
+| Input resolution | 640 pixels |
+| Confidence threshold | 0.25 |
+| Performance measures | Mean, median, P95 latency and FPS |
 
-### 8.1 Detector Inference Benchmark
+### 10.2 Detector Benchmark Results
 
 | Detector | Mean latency (ms) | Median latency (ms) | P95 latency (ms) | Throughput (FPS) |
 |---|---:|---:|---:|---:|
@@ -481,82 +601,85 @@ The benchmark used:
 | YOLO26n Standard | **55.71** | 55.92 | 63.60 | **17.95** |
 | YOLO26n NMS-free | 56.31 | 57.37 | 67.81 | 17.76 |
 
-YOLO26n Standard achieved the lowest mean inference latency in this benchmark, at **55.71 ms**, corresponding to approximately **17.95 FPS**.
+YOLO26n Standard achieved the lowest mean inference latency in this benchmark at **55.71 ms**, corresponding to approximately **17.95 FPS**.
 
-This benchmark is a separate model-comparison experiment. The current application runtime continues to use YOLOv8n with a confidence threshold of 0.35. The benchmark does not indicate that YOLO26n has replaced the deployed runtime detector.
+This is a separate model-comparison experiment. The current application runtime still uses YOLOv8n; the benchmark does not establish that YOLO26n has replaced the runtime detector.
 
-Inference latency and throughput measure computational performance, not detection accuracy. The available benchmark does not establish comparative precision, recall, or mAP.
+The benchmark evaluates computational latency and throughput, not object-detection accuracy. Detection counts alone do not establish precision, recall, or mAP.
 
-### 8.2 Evaluation Scope
+### 10.3 Evaluation Scope
 
-The current evaluation covers:
+The available experimental work covers:
 
-- CPU inference latency and throughput comparison.
+- CPU-based ONNX inference benchmarking.
 - Functional execution of the video-to-detection pipeline.
 - Approach-wise ROI association and traffic-metric calculation.
-- Synthetic testing of the experimental multi-metric demand formulation.
+- Synthetic validation of the experimental composite-demand calculation.
 - Backend endpoint and dashboard functionality.
 
 Real-world traffic-delay reduction, detector accuracy on a labelled test set, and forecasting generalization have not been established through the available quantitative evaluation.
 
 ---
 
-## 9. Technology Stack
+## 11. Technology Stack
 
-| Area | Technologies |
+| Category | Technologies |
 |---|---|
 | Programming language | Python |
-| Video processing | OpenCV |
+| Computer vision | OpenCV |
 | Object detection | Ultralytics YOLO |
 | Machine learning | Scikit-learn |
 | Numerical processing | NumPy |
 | Data processing | Pandas |
 | Backend framework | FastAPI |
 | API server | Uvicorn |
-| Model inference benchmarking | ONNX Runtime |
+| Inference benchmarking | ONNX Runtime |
 
 ---
 
-## 10. Repository Structure
+## 12. Repository Structure
 
-The principal source modules are organized by responsibility.
+The principal source modules are organized by functional responsibility.
 
 ```text
 BharatPravah-Traffic-Intelligence/
 │
 ├── backend/
-│   ├── main.py                  # FastAPI application and API routes
-│   ├── vision_runtime.py        # Per-site video and vision pipeline
-│   ├── video_stream.py          # Threaded frame acquisition
-│   ├── detector.py              # YOLO detection wrapper
-│   ├── metrics.py               # ROI mapping and traffic metrics
-│   ├── advisor.py               # Green-time recommendation logic
-│   ├── site_config.py           # Site and ROI configuration
-│   ├── ml_features.py           # Forecasting feature extraction
-│   └── ml_layer.py              # Congestion forecasting interface
+│   ├── main.py
+│   ├── vision_runtime.py
+│   ├── video_stream.py
+│   ├── detector.py
+│   ├── metrics.py
+│   ├── advisor.py
+│   ├── site_config.py
+│   ├── ml_features.py
+│   └── ml_layer.py
 │
 ├── ml/
-│   ├── train_forecaster.py      # Random Forest training
-│   └── eval.py                  # Forecasting / evaluation utilities
+│   ├── train_forecaster.py
+│   └── eval.py
 │
 ├── tools/
-│   └── roi_picker.py            # ROI selection and configuration utility
+│   └── roi_picker.py
 │
-├── data/                        # Local traffic-video inputs
-├── models/                      # Trained model artifacts
+├── data/
+│   └── Recorded traffic-video inputs
+│
+├── models/
+│   └── Trained forecasting artifacts
 │
 ├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
 
-The `data/` and `models/` directories may contain local inputs or generated artifacts that are not committed to the repository. The actual project tree may include additional supporting files.
+This tree highlights the core modules; supporting files and local artifacts may also be present in the repository.
 
 ---
 
-## 11. Installation and Execution
+## 13. Installation and Execution
 
-### 11.1 Clone the Repository
+### 13.1 Clone the Repository
 
 ```bash
 git clone https://github.com/MohapatraSaloni/BharatPravah-Traffic-Intelligence.git
@@ -564,7 +687,7 @@ git clone https://github.com/MohapatraSaloni/BharatPravah-Traffic-Intelligence.g
 cd BharatPravah-Traffic-Intelligence
 ```
 
-### 11.2 Create a Virtual Environment
+### 13.2 Create a Virtual Environment
 
 **Windows PowerShell**
 
@@ -582,7 +705,7 @@ python -m venv .venv
 source .venv/bin/activate
 ```
 
-### 11.3 Install Dependencies
+### 13.3 Install Dependencies
 
 ```bash
 python -m pip install --upgrade pip
@@ -590,21 +713,23 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 11.4 Configure Input Videos and Models
+### 13.4 Configure Video Inputs and Model Artifacts
 
 Before starting the application:
 
 1. Review `backend/site_config.py`.
-2. Check the configured video paths for each site.
-3. Place the corresponding recorded video files at those locations.
-4. Verify that the YOLOv8n model weights are available to the detector.
-5. Place the trained forecasting artifact at the configured path `models/forecaster.pkl` if forecasting output is required.
+2. Verify the configured video paths for each site.
+3. Place the corresponding recorded video files at the expected local paths.
+4. Ensure the YOLOv8n weights are available to the detector.
+5. Place the trained forecasting artifact at `models/forecaster.pkl` when forecasting output is required.
 
-Video files and model artifacts may be excluded from GitHub because of their size. They must still be available locally at the paths expected by the application.
+Large video files and model artifacts may be excluded from GitHub through `.gitignore`. They must still be available locally at the paths expected by the application.
 
-### 11.5 Start the Backend
+**ROI calibration:** Verify that each configured ROI lies within the resized frame boundaries and corresponds to the intended approach in the actual video.
 
-From the repository root:
+### 13.5 Start the FastAPI Application
+
+Run from the repository root:
 
 ```bash
 python -m uvicorn backend.main:app --reload
@@ -614,80 +739,78 @@ The local application is available at:
 
 | Interface | URL |
 |---|---|
-| Dashboard | http://127.0.0.1:8000/ui |
-| API documentation | http://127.0.0.1:8000/docs |
+| Monitoring dashboard | http://127.0.0.1:8000/ui |
+| Interactive API documentation | http://127.0.0.1:8000/docs |
 | Backend status | http://127.0.0.1:8000/ |
 
-### 11.6 Query Individual Components
+### 13.6 Query the API
 
-Example requests:
+Example metric request:
 
 ```bash
 curl "http://127.0.0.1:8000/metrics?site_id=blr"
 ```
 
+Example recommendation request:
+
 ```bash
 curl "http://127.0.0.1:8000/recommendation?site_id=blr"
 ```
+
+Example forecasting request:
 
 ```bash
 curl "http://127.0.0.1:8000/ml/predict?site_id=blr"
 ```
 
-The configured site identifiers should be checked in `backend/site_config.py`. The `blr` identifier is used here as an example.
+The example uses the `blr` site identifier. Check `backend/site_config.py` for the identifiers configured in your local environment.
 
 ---
 
-## 12. Design Considerations and Limitations
+## 14. Design Limitations
 
-BharatPravah is an experimental engineering prototype focused on integrating visual traffic observations with traffic-state analysis and signal-timing decision support.
+BharatPravah is an experimental engineering prototype focused on integrating visual traffic observations with traffic-state analytics and signal-timing decision support.
 
-The following limitations define its current scope:
+Its current limitations include:
 
-1. **Recorded-video input:** The demonstrated pipeline processes configured recorded traffic videos. It has not been established as a production live-CCTV deployment.
-2. **Frame-level detection:** Persistent tracking and unique vehicle identification are not implemented in the current perception pipeline.
-3. **ROI dependency:** Approach-wise measurements depend on manually configured, site-specific ROI coordinates. These require calibration and visual validation for each camera view.
-4. **Image-space metrics:** Density and congestion scores are derived from detection counts and ROI pixel areas; they are not calibrated physical traffic-flow measurements.
-5. **Timing safety:** The green-time recommendation mechanism is a prototype allocation heuristic. It does not model the complete set of traffic-signal safety requirements, clearance intervals, or controller constraints.
-6. **No physical actuation:** Recommendations are displayed for decision support and are not transmitted to physical traffic controllers.
-7. **Experimental multi-metric formulation:** The PCU, queue-zone, and composite demand investigation has been evaluated separately and is not established as fully integrated throughout the application runtime.
-8. **Forecasting validation:** The forecasting component requires chronological validation on representative time-series observations before predictive performance can be quantified.
-9. **Field impact:** Real-world reductions in waiting time, congestion, fuel consumption, or emissions have not been established through field deployment.
+1. **Recorded-video input:** The demonstrated pipeline processes configured MP4 footage; production live-CCTV deployment has not been established.
+2. **No persistent tracking:** The perception module does not provide unique vehicle identities or continuous trajectories.
+3. **Predefined spatial regions:** ROI-based measurements depend on site-specific configuration and camera-view calibration.
+4. **Image-space metrics:** Density and congestion estimates use pixel-based ROI areas and are not calibrated physical traffic-flow measurements.
+5. **Prototype timing logic:** The recommendation engine does not implement the complete safety and clearance requirements of a certified intersection controller.
+6. **No physical signal actuation:** Timing outputs are recommendations for review, not commands to operational signals.
+7. **Experimental multi-metric formulation:** PCU, queue-zone, and composite-demand calculations have been evaluated separately and are not established as fully integrated into the complete application runtime.
+8. **Forecasting validation:** The forecasting model requires chronological evaluation against representative time-series observations.
+9. **Field-impact validation:** Real-world reductions in waiting time, congestion, fuel consumption, or emissions have not been established through field deployment.
 
-These limitations are important for interpreting the experimental results and identifying the next stages of development.
+These limitations define the current scope of the prototype and the areas requiring further validation.
 
 ---
 
-## 13. Future Work
+## 15. Future Work
 
-Potential extensions to BharatPravah include:
+Potential extensions include:
 
-- Validate approach and queue-zone ROIs using representative intersection footage.
-- Introduce persistent multi-object tracking for trajectory-level traffic analysis.
-- Evaluate detector precision, recall, and mAP using a labelled traffic dataset.
-- Improve traffic-demand estimation through controlled component ablation.
-- Conduct chronological evaluation of congestion forecasting using MAE and RMSE.
-- Integrate and validate the experimental multi-metric demand formulation within the complete runtime.
+- Validate and recalibrate approach-level and queue-zone ROIs.
+- Introduce persistent multi-object tracking for trajectory-level analysis.
+- Evaluate object detection using a labelled traffic dataset.
+- Conduct ablation studies for the individual traffic-demand indicators.
+- Integrate and validate the experimental multi-metric formulation within the complete application runtime.
+- Improve congestion-forecasting validation using chronological splits, MAE, and RMSE.
 - Compare timing recommendations against fixed-time and alternative adaptive strategies.
-- Perform simulation-based evaluation of traffic dynamics and safety constraints.
-- Investigate integration with live camera streams and certified traffic-signal controllers.
-- Conduct supervised field validation before any operational deployment.
+- Conduct simulation-based traffic and safety evaluation.
+- Investigate live-camera integration and certified signal-controller interfaces.
+- Perform supervised field validation before operational deployment.
 
 ---
 
-## 14. Project Contribution
+## 16. Project Contribution
 
 BharatPravah demonstrates an integrated engineering workflow connecting computer vision, spatial traffic analysis, decision-support logic, machine learning, backend API development, and dashboard visualization.
 
-The project focuses on translating object-level visual detections into interpretable approach-wise traffic information and using those measurements to support signal-timing decisions.
+The project focuses on transforming object-level visual detections into interpretable approach-wise traffic information and using these measurements to support signal-timing recommendations.
 
-Its primary contribution is the integration of these components into a modular, configurable prototype, together with separate experimentation on detector inference efficiency and multi-metric demand estimation.
-
----
-
-## 15. Acknowledgement
-
-Developed as an academic and engineering prototype exploring computer-vision-based traffic intelligence and adaptive signal-timing decision support.
+Its primary contribution is the integration of these components into a modular, configurable prototype, together with separate experimentation on detector inference efficiency and multi-metric traffic-demand estimation.
 
 ---
 
