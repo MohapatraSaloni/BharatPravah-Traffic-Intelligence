@@ -1,0 +1,2804 @@
+
+
+================================================================================
+FILE: benchmark_yolo26.py
+================================================================================
+
+import cv2
+import time
+import torch
+import numpy as np
+from ultralytics import YOLO
+
+MODEL_PATH = "yolo26n.onnx"
+VIDEO_PATH = r"C:\Users\DELL\Documents\Git Projects\bharatpravah\data\blr.mp4"
+
+model = YOLO(MODEL_PATH)
+
+cap = cv2.VideoCapture(VIDEO_PATH)
+
+if not cap.isOpened():
+    raise RuntimeError("Could not open video")
+
+target_classes = {0, 2, 3, 5, 7}
+
+latencies = []
+class_counts = {i: 0 for i in target_classes}
+
+frame_count = 0
+warmup_frames = 10
+max_frames = 200
+
+while frame_count < max_frames:
+
+    ret, frame = cap.read()
+
+    if not ret:
+        break
+
+    start = time.perf_counter()
+
+    result = model.predict(
+        source=frame,
+        imgsz=640,
+        conf=0.25,
+        device="cpu",
+        verbose=False
+    )[0]
+
+    elapsed = (time.perf_counter() - start) * 1000
+
+    if frame_count >= warmup_frames:
+
+        latencies.append(elapsed)
+
+        if result.boxes is not None:
+            detected_classes = (
+                result.boxes.cls.cpu().numpy().astype(int)
+            )
+
+            for class_id in detected_classes:
+                if class_id in class_counts:
+                    class_counts[class_id] += 1
+
+    frame_count += 1
+
+cap.release()
+
+if not latencies:
+    raise RuntimeError("No frames were successfully processed")
+
+avg_latency = np.mean(latencies)
+avg_fps = 1000 / avg_latency
+
+print("\nYOLO26n CPU Benchmark")
+print("----------------------")
+print("Frames tested:", len(latencies))
+print("Average latency:", round(avg_latency, 2), "ms")
+print("Inference FPS:", round(avg_fps, 2))
+
+print("\nClass-wise detections:")
+
+for class_id, count in class_counts.items():
+    print(model.names[class_id], ":", count)
+
+
+================================================================================
+FILE: check_classes.py
+================================================================================
+
+from ultralytics import YOLO
+
+model = YOLO("yolo26n.onnx")
+
+print("\nAvailable COCO classes:")
+
+for class_id, class_name in model.names.items():
+    print(class_id, ":", class_name)
+
+
+================================================================================
+FILE: cpu_inference.py
+================================================================================
+
+import cv2
+import time
+from ultralytics import YOLO
+
+# Load ONNX model
+model = YOLO("yolo26n.onnx")
+
+VIDEO_PATH = r"C:\Users\DELL\Documents\Git Projects\bharatpravah\data\blr.mp4"
+
+cap = cv2.VideoCapture(VIDEO_PATH)
+
+if not cap.isOpened():
+    raise RuntimeError("Cannot open traffic video")
+
+frame_count = 0
+start_time = time.perf_counter()
+
+while True:
+
+    ret, frame = cap.read()
+
+    if not ret:
+        break
+
+    # CPU inference
+    results = model.predict(
+        source=frame,
+        imgsz=640,
+        conf=0.25,
+        device="cpu",
+        verbose=False
+    )
+
+    # Draw bounding boxes
+    annotated_frame = results[0].plot()
+
+    cv2.imshow(
+        "BharatPravah - YOLO26n",
+        annotated_frame
+    )
+
+    frame_count += 1
+
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+
+elapsed = time.perf_counter() - start_time
+
+print("Frames processed:", frame_count)
+print("Total time:", round(elapsed, 2), "seconds")
+print("Average processing FPS:", round(frame_count / elapsed, 2))
+
+
+================================================================================
+FILE: design.md
+================================================================================
+
+# BharatPravah - Design Document
+
+## System Architecture
+
+### High-Level System Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                          WEB UI LAYER                               │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐             │
+│  │ Video Stream │  │   Metrics    │  │ Recommenda-  │  ┌────────┐ │
+│  │   Display    │  │   Display    │  │ tion Display │  │ML Fore-│ │
+│  │  (MJPEG)     │  │   (JSON)     │  │    (JSON)    │  │cast    │ │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └────────┘ │
+└────────────┬────────────────┬────────────────┬──────────────┬──────┘
+             │                │                │              │
+             │ HTTP/MJPEG     │ REST API       │ REST API     │ REST API
+             │                │                │              │
+┌────────────┴────────────────┴────────────────┴──────────────┴──────┐
+│                     FASTAPI API LAYER                               │
+│  ┌──────────────────────────────────────────────────────────────┐  │
+│  │  main.py - API Endpoints & Request Routing                   │  │
+│  │  /stream/detect  /metrics  /recommendation  /ml/predict  /ui │  │
+│  └────┬─────────────────┬──────────────────┬──────────────┬─────┘  │
+└───────┼─────────────────┼──────────────────┼──────────────┼────────┘
+        │                 │                  │              │
+┌───────┴─────────────────┴──────────────────┴──────────────┴────────┐
+│                    PROCESSING PIPELINE (per site)                   │
+│  ┌──────────────────────────────────────────────────────────────┐  │
+│  │ 1. VIDEO INGESTION                                           │  │
+│  │    ┌──────────────────┐                                      │  │
+│  │    │  VideoStream     │  ← MP4 files / RTSP streams          │  │
+│  │    │  (Threading)     │    Resize: 960x540                   │  │
+│  │    └────────┬─────────┘    Buffer: Latest frame              │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓                                                     │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 2. YOLO DETECTION                                            │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │  YoloDetector    │  Model: YOLOv8n (nano)               │  │
+│  │    │  (detector.py)   │  Classes: car, truck, bus,           │  │
+│  │    └────────┬─────────┘  motorcycle, bicycle, person         │  │
+│  │             │             Confidence: 0.35                    │  │
+│  │             │             Process: Every 2nd frame            │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓ [detections: bbox, class, confidence]              │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 3. ROI MAPPING                                               │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ assign_detections│  Map detections to approaches        │  │
+│  │    │  _to_rois()      │  (north, south, east, west)          │  │
+│  │    └────────┬─────────┘  Using bbox center point             │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓ [counts per ROI: vehicles, pedestrians]            │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 4. METRICS ENGINE                                            │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ RollingAverager  │  Window: 10 frames                   │  │
+│  │    │ compute_metrics  │  Density = vehicles / roi_area       │  │
+│  │    └────────┬─────────┘  Score = min(1, density/threshold)   │  │
+│  │             │             Update: Every 1 second              │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓ [metrics: density, congestion_score]               │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 5. RECOMMENDATION ENGINE                                     │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ build_recommenda-│  Cycle: 90s fixed                    │  │
+│  │    │ tion() (advisor) │  Min Green: 20s per approach         │  │
+│  │    └────────┬─────────┘  Smoothing: α=0.3                    │  │
+│  │             │             Update: Every 10 seconds            │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓ [recommendation: green times + reasoning]          │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 6. LOGGER                                                    │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ Metrics History  │  Store: Last 60 seconds              │  │
+│  │    │ Buffer (deque)   │  Format: Timestamped metrics         │  │
+│  │    └────────┬─────────┘  Purpose: ML feature extraction      │  │
+│  └─────────────┼──────────────────────────────────────────────────┘  │
+│                ↓ [history: time-series metrics]                     │
+│  ┌─────────────┼──────────────────────────────────────────────────┐  │
+│  │ 7. ML FORECASTER                                             │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ OFFLINE TRAINING │  Input: Historical traffic logs      │  │
+│  │    │ (train_forecaster│  Features: mean, std, trend          │  │
+│  │    │  .py)            │  Model: Scikit-learn regression      │  │
+│  │    └────────┬─────────┘  Output: forecaster.pkl              │  │
+│  │             │                                                 │  │
+│  │    ┌────────┴─────────┐                                      │  │
+│  │    │ ONLINE PREDICT   │  Input: Last 60s metrics             │  │
+│  │    │ (ml_layer.py)    │  Horizon: 30 seconds ahead           │  │
+│  │    └──────────────────┘  Output: Predicted congestion        │  │
+│  └──────────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### AWS Cloud Integration Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                         AWS CLOUD DEPLOYMENT                        │
+│                                                                     │
+│  ┌──────────────────────────────────────────────────────────────┐  │
+│  │  USERS (Traffic Control Room, Smart City Dashboard)         │  │
+│  └────────────────────────────┬─────────────────────────────────┘  │
+│                               │                                     │
+│                               ↓                                     │
+│  ┌────────────────────────────────────────────────────────────┐    │
+│  │  API GATEWAY (Optional)                                    │    │
+│  │  - Rate limiting, authentication                           │    │
+│  │  - Custom domain, SSL/TLS                                  │    │
+│  └────────────────────────┬───────────────────────────────────┘    │
+│                           │                                         │
+│                           ↓                                         │
+│  ┌────────────────────────────────────────────────────────────┐    │
+│  │  ELASTIC LOAD BALANCER (ALB)                               │    │
+│  │  - Distribute traffic across instances                     │    │
+│  │  - Health checks, auto-scaling triggers                    │    │
+│  └────────────┬───────────────────────┬───────────────────────┘    │
+│               │                       │                             │
+│               ↓                       ↓                             │
+│  ┌────────────────────┐  ┌────────────────────┐                    │
+│  │  EC2 / ECS         │  │  EC2 / ECS         │  (Auto-scaling)    │
+│  │  ┌──────────────┐  │  │  ┌──────────────┐  │                    │
+│  │  │ FastAPI App  │  │  │  │ FastAPI App  │  │                    │
+│  │  │ + YOLOv8     │  │  │  │ + YOLOv8     │  │                    │
+│  │  │ + ML Model   │  │  │  │ + ML Model   │  │                    │
+│  │  └──────────────┘  │  │  └──────────────┘  │                    │
+│  └─────────┬──────────┘  └─────────┬──────────┘                    │
+│            │                       │                                │
+│            └───────────┬───────────┘                                │
+│                        │                                            │
+│         ┌──────────────┼──────────────┬─────────────┐              │
+│         ↓              ↓              ↓             ↓              │
+│  ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌──────────────┐   │
+│  │ S3 BUCKET  │ │ CLOUDWATCH │ │ SAGEMAKER  │ │ CLOUDWATCH   │   │
+│  │            │ │            │ │ (Optional) │ │ LOGS         │   │
+│  │ - Video    │ │ - Metrics  │ │            │ │              │   │
+│  │   files    │ │ - Logs     │ │ - Model    │ │ - App logs   │   │
+│  │ - ML model │ │ - Alarms   │ │   training │ │ - Error      │   │
+│  │ - Config   │ │ - Dashbrd  │ │ - Endpoint │ │   tracking   │   │
+│  └────────────┘ └────────────┘ └────────────┘ └──────────────┘   │
+│                                                                     │
+│  DEPLOYMENT OPTIONS:                                                │
+│  1. EC2: Direct instance deployment (t3.medium or GPU instances)   │
+│  2. ECS: Containerized deployment with Docker                      │
+│  3. ECS Fargate: Serverless container deployment                   │
+│                                                                     │
+│  SCALING STRATEGY:                                                  │
+│  - Horizontal: Auto-scaling group based on CPU/memory              │
+│  - Vertical: GPU instances (g4dn.xlarge) for faster inference     │
+│  - Multi-region: Deploy in multiple AWS regions for HA            │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+## Key Design Choices
+
+### 1. Fixed 90-Second Cycle Time
+
+**Rationale:** Standard traffic signal cycle time used in Indian cities. Provides predictability for drivers and pedestrians while allowing sufficient time for all approaches.
+
+**Benefits:**
+- Compatible with existing traffic infrastructure
+- Familiar to traffic engineers and operators
+- Balances responsiveness with stability
+- Simplifies timing calculations
+
+### 2. Minimum Green Time (20 seconds)
+
+**Rationale:** Safety constraint to ensure sufficient crossing time for vehicles and pedestrians.
+
+**Benefits:**
+- Prevents unsafe short green phases
+- Ensures pedestrian safety (typical crossing time: 15-20s)
+- Meets traffic engineering standards
+- Reduces driver frustration and violations
+
+### 3. Temporal Smoothing (α = 0.3)
+
+**Rationale:** Prevents abrupt changes in signal timing that could confuse drivers or cause safety issues.
+
+**Algorithm:**
+```python
+new_green = 0.7 * previous_green + 0.3 * calculated_green
+```
+
+**Benefits:**
+- Gradual transitions between timing plans
+- Reduces driver confusion
+- Filters out temporary fluctuations
+- Maintains system stability
+
+### 4. Update Every 10 Seconds
+
+**Rationale:** Balances responsiveness to traffic changes with computational efficiency and stability.
+
+**Benefits:**
+- Frequent enough to adapt to changing conditions
+- Infrequent enough to avoid excessive computation
+- Allows 9 updates per 90-second cycle
+- Provides smooth adaptation without flickering
+
+### 5. Explainability First
+
+**Rationale:** Traffic engineers and judges need to understand and trust the system's decisions.
+
+**Implementation:**
+- Human-readable reasoning for each recommendation
+- Transparent metric calculations
+- Clear demand-based allocation logic
+- Configurable parameters with documentation
+
+**Example Output:**
+```json
+{
+  "reason": "More green given to 'north' due to higher demand (vehicles + pedestrian factor).",
+  "demand": {"north": 18.5, "south": 7.0}
+}
+```
+
+### 6. Modular Multi-Site Architecture
+
+**Rationale:** Scalability and maintainability for city-wide deployment.
+
+**Design:**
+- Independent VisionRuntime per site
+- No cross-site dependencies
+- Site-specific configuration (ROIs, video sources)
+- Parallel processing capability
+
+**Benefits:**
+- Easy to add new intersections
+- Fault isolation (one site failure doesn't affect others)
+- Horizontal scaling (distribute sites across servers)
+- Flexible deployment (cloud or on-premise)
+
+
+## API Endpoints
+
+### 1. GET /
+
+**Purpose:** System health check and status
+
+**Response:**
+```json
+{
+  "message": "BharatPravah backend running",
+  "sites": ["blr", "delhi", "kolkata"],
+  "ml_model_loaded": true,
+  "ml_model_error": null
+}
+```
+
+**Use Case:** Monitoring, health checks, service discovery
+
+---
+
+### 2. GET /detections?site_id={site_id}
+
+**Purpose:** Get latest detection results for a site
+
+**Parameters:**
+- `site_id` (required): Site identifier (e.g., "blr")
+
+**Response:**
+```json
+{
+  "site_id": "blr",
+  "detections": [
+    {
+      "class_id": 2,
+      "class_name": "car",
+      "confidence": 0.87,
+      "bbox": [120.5, 200.3, 180.2, 250.8]
+    }
+  ]
+}
+```
+
+**Use Case:** Debugging, validation, external integrations
+
+---
+
+### 3. GET /metrics?site_id={site_id}
+
+**Purpose:** Get current congestion metrics
+
+**Parameters:**
+- `site_id` (required): Site identifier
+
+**Response:**
+```json
+{
+  "ts": 1234567890.123,
+  "site_id": "blr",
+  "status": "ok",
+  "counts": {
+    "north": {"vehicles": 15, "pedestrians": 3},
+    "south": {"vehicles": 8, "pedestrians": 1}
+  },
+  "metrics": {
+    "north": {
+      "vehicles": 15,
+      "pedestrians": 3,
+      "density": 0.00008,
+      "congestion_score": 0.67,
+      "roi_area": 187500
+    },
+    "south": {
+      "vehicles": 8,
+      "pedestrians": 1,
+      "density": 0.00004,
+      "congestion_score": 0.33,
+      "roi_area": 200000
+    }
+  },
+  "density_threshold": 0.00012,
+  "rois": {
+    "north": [8, 160, 836, 333],
+    "south": [7, 338, 1156, 576]
+  }
+}
+```
+
+**Update Frequency:** Every 1 second
+
+**Use Case:** Dashboard display, analytics, monitoring
+
+---
+
+### 4. GET /recommendation?site_id={site_id}
+
+**Purpose:** Get adaptive signal timing recommendation
+
+**Parameters:**
+- `site_id` (required): Site identifier
+
+**Response:**
+```json
+{
+  "ts": 1234567890.123,
+  "site_id": "blr",
+  "status": "ok",
+  "cycle_s": 90,
+  "min_green_s": 20,
+  "greens": {
+    "north": 55,
+    "south": 35
+  },
+  "demand": {
+    "north": 18.5,
+    "south": 7.0
+  },
+  "reason": "More green given to 'north' due to higher demand (vehicles + pedestrian factor).",
+  "updated_every_s": 10
+}
+```
+
+**Update Frequency:** Every 10 seconds
+
+**Use Case:** Signal controller integration, operator dashboard
+
+---
+
+### 5. GET /ml/predict?site_id={site_id}
+
+**Purpose:** Get ML-based congestion forecast
+
+**Parameters:**
+- `site_id` (required): Site identifier
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "ts": 1234567890.123,
+  "site_id": "blr",
+  "horizon_s": 30,
+  "forecast": {
+    "north": 0.72,
+    "south": 0.38
+  },
+  "model": "RandomForestRegressor"
+}
+```
+
+**Requirements:** Minimum 60 seconds of metrics history
+
+**Use Case:** Predictive analytics, proactive signal adjustment
+
+---
+
+### 6. GET /stream/detect?site_id={site_id}
+
+**Purpose:** Live MJPEG video stream with detection overlays
+
+**Parameters:**
+- `site_id` (required): Site identifier
+
+**Response:** Multipart MJPEG stream (Content-Type: multipart/x-mixed-replace)
+
+**Frame Rate:** ~15-20 FPS (depends on processing speed)
+
+**Use Case:** Live monitoring, operator dashboard, demo
+
+---
+
+### 7. GET /ui
+
+**Purpose:** Web-based dashboard interface
+
+**Response:** HTML page with embedded JavaScript
+
+**Features:**
+- Site selection dropdown
+- Live video stream
+- Real-time metrics display
+- Signal timing recommendations
+- ML forecast visualization
+- Auto-refresh (1-2 second intervals)
+
+**Use Case:** Traffic control room, demonstrations, monitoring
+
+
+## Data Flow Diagrams
+
+### Complete System Data Flow
+
+```
+┌─────────────┐
+│ Video Input │ (MP4 / RTSP)
+└──────┬──────┘
+       │
+       ↓ [Raw frames: 1920x1080 @ 25fps]
+┌──────────────────┐
+│ Video Ingestion  │ Resize to 960x540, Buffer latest frame
+└──────┬───────────┘
+       │
+       ↓ [Resized frame: 960x540]
+┌──────────────────┐
+│ YOLO Detection   │ Process every 2nd frame, Confidence > 0.35
+└──────┬───────────┘
+       │
+       ↓ [Detections: [{class, bbox, conf}, ...]]
+┌──────────────────┐
+│ ROI Mapping      │ Assign detections to approaches using bbox center
+└──────┬───────────┘
+       │
+       ↓ [Counts: {north: {vehicles: 15, peds: 3}, south: {...}}]
+┌──────────────────┐
+│ Rolling Average  │ Smooth counts over 10-frame window
+└──────┬───────────┘
+       │
+       ↓ [Smoothed counts]
+┌──────────────────┐
+│ Metrics Engine   │ Calculate density & congestion score
+└──────┬───────────┘
+       │
+       ├─────────────────────────────────────┐
+       │                                     │
+       ↓ [Metrics payload]                  ↓ [Store in history buffer]
+┌──────────────────┐                  ┌──────────────────┐
+│ Recommendation   │                  │ Metrics Logger   │
+│ Engine           │                  │ (60s buffer)     │
+└──────┬───────────┘                  └──────┬───────────┘
+       │                                     │
+       ↓ [Green times + reasoning]          ↓ [Time-series metrics]
+┌──────────────────┐                  ┌──────────────────┐
+│ API Response     │                  │ ML Forecaster    │
+│ /recommendation  │                  │ Feature Extract  │
+└──────────────────┘                  └──────┬───────────┘
+                                             │
+                                             ↓ [Feature vector]
+                                      ┌──────────────────┐
+                                      │ ML Model Predict │
+                                      │ (forecaster.pkl) │
+                                      └──────┬───────────┘
+                                             │
+                                             ↓ [Forecast: 30s ahead]
+                                      ┌──────────────────┐
+                                      │ API Response     │
+                                      │ /ml/predict      │
+                                      └──────────────────┘
+```
+
+### Metrics Calculation Flow
+
+```
+Detections → ROI Assignment → Count Aggregation → Rolling Average → 
+Density Calculation → Congestion Score → API Response
+
+Details:
+1. ROI Assignment: Check if bbox center (cx, cy) falls within ROI rectangle
+2. Count Aggregation: Separate vehicles and pedestrians per ROI
+3. Rolling Average: Maintain 10-frame deque per ROI, compute mean
+4. Density: vehicles / roi_area_pixels
+5. Congestion Score: min(1.0, density / threshold)
+```
+
+### Recommendation Generation Flow
+
+```
+Metrics → Demand Calculation → Proportional Split → Constraint Enforcement → 
+Smoothing → Normalization → Rounding → API Response
+
+Details:
+1. Demand = vehicles + 0.5 * pedestrians
+2. Proportional Split: green_time = (demand / total_demand) * 90s
+3. Constraint Enforcement: clamp(green_time, 20s, 70s)
+4. Smoothing: 0.7 * prev_green + 0.3 * new_green
+5. Normalization: Ensure sum(greens) = 90s
+6. Rounding: Round to integer, adjust max-demand approach for exact sum
+```
+
+### ML Forecast Flow
+
+```
+Metrics History (60s) → Feature Extraction → Model Prediction → 
+Clipping [0,1] → API Response
+
+Features per approach:
+- mean_congestion_last_60s
+- std_congestion_last_60s
+- trend_congestion (linear regression slope)
+- current_congestion
+- mean_vehicle_count
+- mean_pedestrian_count
+
+Total features: 6 * num_approaches (e.g., 12 for 2 approaches)
+```
+
+
+## Component Design Details
+
+### 1. VisionRuntime (`vision_runtime.py`)
+
+**Purpose:** Orchestrates the entire processing pipeline for a single site
+
+**Key Responsibilities:**
+- Manage video stream thread
+- Coordinate detection, metrics, and recommendation generation
+- Maintain frame buffer and detection results
+- Store metrics history for ML forecasting
+- Thread-safe access to latest results
+
+**Design Pattern:** Producer-Consumer with thread synchronization
+
+**Threading Model:**
+- Main thread: Video capture and detection
+- Timed callbacks: Metrics computation (1s), Recommendations (10s)
+- Lock-based synchronization for shared state
+
+### 2. YoloDetector (`detector.py`)
+
+**Purpose:** Vehicle and pedestrian detection using YOLOv8
+
+**Algorithm:**
+- Model: YOLOv8n (nano - fastest variant)
+- Input: BGR frame from OpenCV
+- Output: List of detections with class, confidence, bbox
+
+**Filtering:**
+- Keep only traffic-relevant classes: person, bicycle, car, motorcycle, bus, truck
+- Confidence threshold: 0.35 (configurable)
+
+**Performance Optimization:**
+- Process every Nth frame (default: 2)
+- Use nano model for speed
+- Disable verbose logging
+
+### 3. Metrics Computer (`metrics.py`)
+
+**Purpose:** Convert detections into actionable congestion metrics
+
+**Processing Pipeline:**
+```
+Detections → ROI Assignment → Count Aggregation → 
+Rolling Average → Density Calculation → Congestion Score
+```
+
+**Key Algorithms:**
+
+**ROI Assignment:**
+- Use bounding box center point
+- Check if center falls within ROI rectangle
+- Assign to first matching ROI (no overlap handling)
+
+**Congestion Score Calculation:**
+```python
+density = vehicle_count / roi_area_pixels
+congestion_score = min(1.0, density / DENSITY_THRESHOLD)
+```
+
+**Rolling Average:**
+- Window size: 10 frames
+- Separate buffers for vehicles and pedestrians
+- Prevents metric flickering
+
+### 4. Signal Timing Advisor (`advisor.py`)
+
+**Purpose:** Generate adaptive signal timing recommendations
+
+**Algorithm Steps:**
+
+**Step 1: Demand Calculation**
+```python
+demand = vehicles + (ped_weight * pedestrians)
+# ped_weight = 0.5 (configurable)
+```
+
+**Step 2: Proportional Allocation**
+```python
+share = demand[approach] / total_demand
+raw_green = share * cycle_time
+```
+
+**Step 3: Constraint Enforcement**
+```python
+clamped_green = clamp(raw_green, min_green, max_green)
+# min_green = 20s, max_green = 70s (for 90s cycle)
+```
+
+**Step 4: Normalization**
+```python
+# Ensure sum(greens) = cycle_time
+normalized_green = (clamped_green / sum_clamped) * cycle_time
+```
+
+**Step 5: Temporal Smoothing**
+```python
+smoothed = (1 - alpha) * prev_green + alpha * new_green
+# alpha = 0.3 (30% new, 70% previous)
+```
+
+**Step 6: Rounding & Adjustment**
+- Round to integer seconds
+- Adjust highest-demand approach to fix rounding errors
+
+### 5. ML Forecaster (`ml_layer.py`, `ml_features.py`)
+
+**Purpose:** Predict congestion 30 seconds ahead
+
+**Model:** Scikit-learn regression model (trained separately)
+
+**Feature Engineering:**
+```python
+# For each approach (north, south):
+features = [
+  mean_congestion_last_60s,
+  std_congestion_last_60s,
+  trend_congestion,  # linear regression slope
+  current_congestion,
+  mean_vehicle_count,
+  mean_pedestrian_count
+]
+# Total features: 6 * num_approaches
+```
+
+**Prediction Process:**
+1. Collect last 60 seconds of metrics history
+2. Extract features per approach
+3. Concatenate into feature vector
+4. Feed to trained model
+5. Clip predictions to [0, 1] range
+
+**Graceful Degradation:**
+- Return "model_not_loaded" if model file missing
+- Return "insufficient_history" if < 60s of data
+- Never crash the main pipeline
+
+### 6. Video Stream (`video_stream.py`)
+
+**Purpose:** Efficient video frame capture with threading
+
+**Design:**
+- Separate thread for frame reading
+- Circular buffer (size 1) for latest frame
+- Non-blocking read for main processing thread
+
+**Benefits:**
+- Prevents frame read blocking detection
+- Maintains real-time performance
+- Handles video loop for demo footage
+
+### 7. Site Configuration (`site_config.py`)
+
+**Purpose:** Centralized multi-site configuration
+
+**Structure:**
+```python
+SITES = {
+  "blr": {
+    "name": "Bangalore - MG Road Junction",
+    "video_path": "data/blr.mp4",
+    "rois": {
+      "north": (8, 160, 836, 333),
+      "south": (7, 338, 1156, 576)
+    }
+  }
+}
+```
+
+**Extensibility:**
+- Add new sites by adding dictionary entries
+- No code changes required
+- ROI coordinates site-specific
+
+
+## Performance Considerations
+
+### Frame Processing
+- Skip frames (process every 2nd) to maintain real-time performance
+- Resize to 960x540 to reduce computation
+- Use YOLOv8n (fastest variant)
+
+### Memory Management
+- Circular buffers for frame storage
+- Limited metrics history (60 seconds)
+- No persistent storage (stateless)
+
+### Concurrency
+- One thread per site for video processing
+- Thread-safe access to shared state
+- Lock-free reads where possible
+
+### Scalability
+- Independent site processing (no cross-site dependencies)
+- Stateless API (horizontal scaling ready)
+- Configurable resource limits
+
+## Configuration Parameters
+
+### Detection Parameters
+```python
+model_name = "yolov8n.pt"
+confidence_threshold = 0.35
+detect_every_n_frames = 2
+resize_width = 960
+resize_height = 540
+```
+
+### Metrics Parameters
+```python
+rolling_window_size = 10
+density_threshold = 0.00012
+metrics_update_interval = 1.0  # seconds
+```
+
+### Advisor Parameters
+```python
+cycle_time = 90  # seconds
+min_green_time = 20  # seconds
+update_interval = 10  # seconds
+pedestrian_weight = 0.5
+smoothing_alpha = 0.3
+```
+
+### ML Parameters
+```python
+history_window = 60  # seconds
+forecast_horizon = 30  # seconds
+model_path = "models/forecaster.pkl"
+```
+
+## Error Handling
+
+### Video Stream Errors
+- Retry on frame read failure
+- Loop video for demo mode
+- Log errors without crashing
+
+### Detection Errors
+- Continue with empty detections on failure
+- Log inference errors
+- Maintain system availability
+
+### API Errors
+- Return 404 for unknown site_id
+- Return warm-up status for insufficient data
+- Return error status for ML failures
+
+### ML Model Errors
+- Graceful degradation if model missing
+- Clear error messages in API response
+- System continues without ML
+
+## Security Considerations
+
+### Input Validation
+- Validate site_id against known sites
+- Sanitize file paths
+- Limit API request rates (future)
+
+### Resource Protection
+- Limit concurrent video streams
+- Memory limits on history buffers
+- CPU throttling for detection (frame skipping)
+
+### Data Privacy
+- No persistent storage of video frames
+- No logging of sensitive information
+- Anonymized demo footage
+
+## AWS Cloud Deployment Details
+
+### EC2 Deployment
+**Instance Types:**
+- CPU-only: t3.medium, t3.large (2-4 vCPUs, 4-8 GB RAM)
+- GPU-accelerated: g4dn.xlarge (4 vCPUs, 16 GB RAM, NVIDIA T4 GPU)
+
+**Setup:**
+```bash
+# Install dependencies
+sudo apt update
+sudo apt install python3.10 python3-pip
+pip install -r requirements.txt
+
+# Run application
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+### ECS Deployment
+**Dockerfile:**
+```dockerfile
+FROM python:3.10-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+COPY . .
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+**Task Definition:**
+- CPU: 2048 (2 vCPU)
+- Memory: 4096 MB
+- Port mapping: 8000:8000
+
+### S3 Integration
+**Use Cases:**
+- Store video files (data/*.mp4)
+- Store ML models (models/*.pkl)
+- Store configuration files
+- Archive logs and metrics
+
+**Access Pattern:**
+```python
+import boto3
+s3 = boto3.client('s3')
+s3.download_file('bharatpravah-videos', 'blr.mp4', 'data/blr.mp4')
+```
+
+### CloudWatch Integration
+**Metrics to Monitor:**
+- API request count and latency
+- Detection processing time
+- Frame processing rate (FPS)
+- Memory and CPU utilization
+- Error rates
+
+**Alarms:**
+- High CPU usage (>80%)
+- High memory usage (>90%)
+- API error rate (>5%)
+- Low FPS (<10)
+
+### SageMaker Integration (Optional)
+**Use Cases:**
+- Train ML forecaster on large datasets
+- Deploy model as managed endpoint
+- A/B testing of models
+- Automated retraining pipeline
+
+**Benefits:**
+- Managed infrastructure
+- Auto-scaling inference
+- Model versioning
+- Monitoring and logging
+
+## Future Enhancements
+
+### Phase 2: Advanced Features
+- Multi-intersection coordination
+- Emergency vehicle detection and prioritization
+- Incident detection (accidents, stalled vehicles)
+- Weather condition integration
+
+### Phase 3: Integration
+- Real traffic signal controller integration (NTCIP protocol)
+- Historical analytics dashboard
+- Mobile app for traffic engineers
+- Alert system for anomalies
+
+### Phase 4: Advanced ML
+- Deep learning forecasting (LSTM/Transformer)
+- Reinforcement learning for optimal timing
+- Transfer learning for new sites
+- Federated learning across cities
+
+## Glossary
+
+- **ROI:** Region of Interest - rectangular area on frame representing an approach
+- **Approach:** Traffic direction (north, south, east, west)
+- **Cycle Time:** Total time for one complete signal cycle (90s)
+- **Green Time:** Duration of green signal for an approach
+- **Congestion Score:** Normalized metric (0-1) indicating traffic density
+- **Demand:** Combined measure of vehicles and pedestrians
+- **Smoothing:** Temporal averaging to prevent abrupt changes
+- **Warm-up Period:** Initial time needed to collect sufficient data
+- **MJPEG:** Motion JPEG - video streaming format using sequential JPEG frames
+- **YOLO:** You Only Look Once - real-time object detection algorithm
+- **FastAPI:** Modern Python web framework for building APIs
+
+
+
+================================================================================
+FILE: make_code_bundle.py
+================================================================================
+
+
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+ROOT = Path(__file__).resolve().parent
+OUTPUT = ROOT.parent / "bharatpravah-code-only.zip"
+
+INCLUDE_EXTENSIONS = {
+    ".py", ".ipynb",
+    ".html", ".htm",
+    ".css", ".js", ".jsx",
+    ".ts", ".tsx",
+    ".json", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg",
+    ".txt", ".md",
+    ".sql", ".xml",
+    ".ps1", ".bat", ".sh"
+}
+
+INCLUDE_NAMES = {
+    "dockerfile",
+    ".gitignore",
+    ".dockerignore",
+    "makefile",
+    "procfile",
+    ".env.example"
+}
+
+EXCLUDED_DIRS = {
+    ".git", ".venv", "venv", "env",
+    "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".ipynb_checkpoints",
+    "runs", "outputs", "artifacts",
+    "logs", "cache", "datasets",
+    "dataset", "videos", "media",
+    "screenshots", "weights"
+}
+
+EXCLUDED_EXTENSIONS = {
+    ".pt", ".onnx", ".engine",
+    ".mp4", ".avi", ".mov", ".mkv",
+    ".jpg", ".jpeg", ".png", ".webp",
+    ".tif", ".tiff", ".db", ".sqlite",
+    ".pyc", ".log"
+}
+
+included = []
+
+with ZipFile(OUTPUT, "w", ZIP_DEFLATED) as archive:
+
+    for file in ROOT.rglob("*"):
+
+        if not file.is_file():
+            continue
+
+        relative = file.relative_to(ROOT)
+
+        if any(part.lower() in EXCLUDED_DIRS
+               for part in relative.parts):
+            continue
+
+        if file.name.lower() == ".env":
+            continue
+
+        if file.suffix.lower() in EXCLUDED_EXTENSIONS:
+            continue
+
+        if (
+            file.suffix.lower() in INCLUDE_EXTENSIONS
+            or file.name.lower() in INCLUDE_NAMES
+        ):
+            archive.write(file, relative)
+            included.append(str(relative))
+
+print("Code bundle created:", OUTPUT)
+print("Files included:", len(included))
+
+for name in included:
+    print(name)
+
+print("Archive size (MB):", round(
+    OUTPUT.stat().st_size / (1024 * 1024), 2
+))
+
+
+
+================================================================================
+FILE: requirements.md
+================================================================================
+
+# BharatPravah - Requirements Document
+
+## Project Overview
+**Project Name:** BharatPravah  
+**Type:** AI-based Adaptive Traffic Management Prototype  
+**Purpose:** Software-only solution for intelligent traffic signal control using existing CCTV infrastructure
+
+## Functional Requirements
+
+### FR1: Computer Vision Detection
+- Detect vehicles and pedestrians from CCTV footage in real-time
+- Support multiple vehicle classes: car, truck, bus, motorcycle, bicycle
+- Detect pedestrians separately for safety prioritization
+- Minimum confidence threshold: 35%
+- Process every 2nd frame for performance optimization
+
+### FR2: Multi-Site Support
+- Support multiple traffic intersections simultaneously
+- Independent processing pipeline per site
+- Site-specific ROI (Region of Interest) configuration
+- Configurable video sources per site
+
+### FR3: Congestion Metrics
+- Calculate real-time congestion metrics per approach (north, south, etc.)
+- Metrics include:
+  - Vehicle count
+  - Pedestrian count
+  - Density (vehicles per pixel²)
+  - Normalized congestion score (0-1 scale)
+- Update metrics every 1 second
+- Apply rolling average smoothing (10-frame window)
+
+### FR4: Adaptive Signal Timing
+- Generate signal timing recommendations based on real-time congestion
+- Fixed cycle time: 90 seconds
+- Update recommendations every 10 seconds
+- Constraints:
+  - Minimum green time: 20 seconds per approach
+  - Sum of all green times must equal cycle time
+- Apply smoothing to prevent abrupt timing changes
+- Provide explainable reasoning for recommendations
+
+### FR5: ML-Based Forecasting
+- Predict congestion 30 seconds ahead
+- Use historical metrics (last 60 seconds)
+- Forecast for all configured approaches
+- Graceful degradation if model unavailable
+
+### FR6: REST API Endpoints
+- `GET /` - System status and site list
+- `GET /detections?site_id=X` - Latest detection results
+- `GET /metrics?site_id=X` - Current congestion metrics
+- `GET /recommendation?site_id=X` - Signal timing recommendation
+- `GET /ml/predict?site_id=X` - ML congestion forecast
+- `GET /stream/detect?site_id=X` - Live MJPEG video stream with bounding boxes
+- `GET /ui` - Web dashboard interface
+
+### FR7: Web Dashboard
+- Site selection dropdown
+- Live video feed with detection overlays
+- Real-time metrics display
+- Current signal timing recommendations
+- ML forecast visualization
+- Auto-refresh every 1-2 seconds
+- Responsive design
+
+## Non-Functional Requirements
+
+### NFR1: Performance
+- Process video at minimum 15 FPS (after frame skipping)
+- API response time < 100ms for metrics/recommendations
+- Support at least 3 concurrent sites on standard hardware
+
+### NFR2: Scalability
+- Cloud-ready architecture
+- Stateless API design
+- Independent site processing (horizontal scaling potential)
+
+### NFR3: Explainability
+- All recommendations must include human-readable reasoning
+- Transparent metric calculations
+- Configurable parameters with clear documentation
+
+### NFR4: Reliability
+- Graceful handling of missing video frames
+- Fallback behavior when ML model unavailable
+- Warm-up period handling for initial metrics
+
+### NFR5: Maintainability
+- Modular architecture (separate detector, metrics, advisor, ML components)
+- Configuration-driven site setup
+- Clear separation of concerns
+
+## Technical Constraints
+
+### TC1: Hardware Constraints
+- Software-only solution (no new hardware required)
+- Must work with existing CCTV infrastructure
+- Use recorded video for prototype demonstration
+
+### TC2: Technology Stack
+- Backend: Python 3.10+, FastAPI
+- Computer Vision: YOLOv8n (lightweight model)
+- ML Framework: scikit-learn
+- Video Processing: OpenCV
+
+### TC3: Model Constraints
+- Use pre-trained YOLOv8n for detection (no custom training required)
+- ML forecaster trained on historical traffic data
+- Model file: `models/forecaster.pkl`
+
+## Data Requirements
+
+### DR1: Input Data
+- Video format: MP4 or live RTSP stream
+- Resolution: Flexible (resized to 960x540 for processing)
+- Frame rate: 25-30 FPS
+
+### DR2: Configuration Data
+- Site configuration: video path, ROI coordinates, site name
+- ROI format: (x1, y1, x2, y2) pixel coordinates
+- Density threshold for congestion scoring
+
+### DR3: Output Data
+- Detection results: class, confidence, bounding box
+- Metrics: JSON format with timestamp
+- Recommendations: JSON with green times and reasoning
+- Forecasts: JSON with predicted congestion scores
+
+## User Requirements
+
+### UR1: Target Users
+- Traffic control room operators
+- Smart city administrators
+- Traffic engineers
+- System integrators
+
+### UR2: Usability
+- Simple web interface requiring no training
+- Clear visual indicators (Low/Moderate/High congestion)
+- Real-time updates without manual refresh
+- Multi-site switching without page reload
+
+## Compliance & Safety
+
+### CS1: Safety Requirements
+- Minimum green time enforcement (20s) for safety
+- Pedestrian consideration in timing calculations
+- Smooth transitions to prevent sudden changes
+
+### CS2: Operational Requirements
+- System must indicate warm-up status
+- Clear error messages for missing data
+- Status indicators for ML model availability
+
+## Success Criteria
+
+1. Accurate vehicle/pedestrian detection (>80% precision)
+2. Stable congestion metrics (minimal flickering)
+3. Reasonable signal timing recommendations (validated by traffic engineers)
+4. ML forecast correlation with actual congestion (>70%)
+5. System uptime >99% during demonstration
+6. Dashboard loads and updates smoothly
+7. Support 3+ sites simultaneously without performance degradation
+
+## Future Enhancements (Out of Scope for Prototype)
+
+- Integration with actual traffic signal controllers
+- Historical data analytics and reporting
+- Traffic incident detection
+- Emergency vehicle prioritization
+- Mobile application
+- Advanced ML models (deep learning forecasting)
+- Multi-intersection coordination
+- Weather condition integration
+
+
+
+================================================================================
+FILE: test_yolo26.py
+================================================================================
+
+import cv2
+import time
+from ultralytics import YOLO
+
+# Load the lightweight YOLO26 model
+model = YOLO("yolo26n.pt")
+
+# Export to ONNX for CPU inference
+model.export(
+    format="onnx",
+    imgsz=640,
+    half=False
+)
+
+print("ONNX export completed!")
+
+
+================================================================================
+FILE: backend/advisor.py
+================================================================================
+
+from __future__ import annotations
+from typing import Dict, Any
+import time
+
+def clamp(x: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, x))
+
+def build_recommendation(
+    metrics_payload: Dict[str, Any],
+    prev_reco: Dict[str, Any] | None = None,
+    cycle_s: int = 90,
+    min_green_s: int = 20,
+    update_every_s: int = 10,
+    ped_weight: float = 0.5,
+    smoothing_alpha: float = 0.3,
+) -> Dict[str, Any]:
+    """
+    Converts congestion metrics -> signal green timing recommendation.
+    For prototype (2 approaches): north and south.
+    Updates every 10s in runtime (caller controls timing).
+    Applies smoothing so green times don't jump.
+    """
+
+    m = metrics_payload.get("metrics", {})
+    # Expect 2 keys (north/south), but handle generally
+    keys = list(m.keys())
+    if len(keys) < 2:
+        return {
+            "ts": time.time(),
+            "status": "insufficient_data",
+            "message": "Need at least 2 approaches to recommend timings."
+        }
+
+    # Demand = vehicles + ped_weight*pedestrians (simple & judge-friendly)
+    demand = {}
+    for k in keys:
+        vehicles = float(m[k].get("vehicles", 0.0))
+        peds = float(m[k].get("pedestrians", 0.0))
+        demand[k] = vehicles + ped_weight * peds
+
+    total = sum(demand.values()) + 1e-9
+
+    # Base split by demand share
+    raw_green = {}
+    for k in keys:
+        share = demand[k] / total
+        raw_green[k] = share * cycle_s
+
+    # Enforce min/max constraints
+    max_green = cycle_s - min_green_s  # for 2-phase, one approach min implies other max
+    # If more than 2 approaches, we still clamp each, then normalize later.
+    clamped = {k: clamp(raw_green[k], min_green_s, max_green) for k in keys}
+
+    # Normalize so sum(greens) = cycle_s (important)
+    s = sum(clamped.values())
+    if s <= 1e-9:
+        # fallback equal split
+        equal = cycle_s / len(keys)
+        clamped = {k: equal for k in keys}
+    else:
+        clamped = {k: (clamped[k] / s) * cycle_s for k in keys}
+
+    # Optional smoothing against previous recommendation
+    if prev_reco and prev_reco.get("greens"):
+        prev_g = prev_reco["greens"]
+        smoothed = {}
+        for k in keys:
+            prev_val = float(prev_g.get(k, clamped[k]))
+            smoothed[k] = (1.0 - smoothing_alpha) * prev_val + smoothing_alpha * clamped[k]
+        # re-normalize
+        sm_sum = sum(smoothed.values())
+        smoothed = {k: (smoothed[k] / sm_sum) * cycle_s for k in keys}
+        greens = smoothed
+    else:
+        greens = clamped
+
+    # Round for readability
+    greens_rounded = {k: int(round(v)) for k, v in greens.items()}
+
+    # Ensure sum exactly cycle_s after rounding
+    diff = cycle_s - sum(greens_rounded.values())
+    if diff != 0:
+        # Adjust the max-demand approach to fix rounding diff
+        max_key = max(demand, key=demand.get)
+        greens_rounded[max_key] += diff
+
+    # Create judge-friendly reason
+    sorted_keys = sorted(demand.items(), key=lambda x: x[1], reverse=True)
+    top = sorted_keys[0][0]
+    reason = f"More green given to '{top}' due to higher demand (vehicles + pedestrian factor)."
+
+    return {
+        "ts": time.time(),
+        "site_id": metrics_payload.get("site_id"),
+        "cycle_s": cycle_s,
+        "min_green_s": min_green_s,
+        "greens": greens_rounded,   # e.g., {"north": 55, "south": 35}
+        "demand": {k: round(v, 2) for k, v in demand.items()},
+        "reason": reason,
+        "updated_every_s": update_every_s,
+    }
+
+
+
+================================================================================
+FILE: backend/detector.py
+================================================================================
+
+from ultralytics import YOLO
+
+# COCO class IDs we care about:
+# person=0, bicycle=1, car=2, motorcycle=3, bus=5, truck=7
+KEEP_IDS = {0, 1, 2, 3, 5, 7}
+
+class YoloDetector:
+    def __init__(self, model_name: str = "yolo26n.onnx", conf: float = 0.35):
+        self.model = YOLO(model_name)
+        self.conf = conf
+
+    def detect(self, frame):
+        # Run inference
+        results = self.model.predict(frame, conf=self.conf, verbose=False)[0]
+
+        detections = []
+        if results.boxes is None:
+            return detections
+
+        for b in results.boxes:
+            cls_id = int(b.cls[0].item())
+            if cls_id not in KEEP_IDS:
+                continue
+            x1, y1, x2, y2 = [float(v.item()) for v in b.xyxy[0]]
+            conf = float(b.conf[0].item())
+            detections.append({
+                "class_id": cls_id,
+                "class_name": self.model.names[cls_id],
+                "confidence": conf,
+                "bbox": [x1, y1, x2, y2],
+            })
+
+        return detections
+
+
+
+================================================================================
+FILE: backend/main.py
+================================================================================
+
+import cv2
+from fastapi import FastAPI, Query
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+
+from backend.vision_runtime import VisionRuntime
+from backend.site_config import SITES
+from backend.ml_layer import CongestionForecaster
+
+app = FastAPI(title="BharatPravah Prototype (Multi-Site)")
+
+runtimes: dict[str, VisionRuntime] = {}
+forecaster = CongestionForecaster(model_path="models/forecaster.pkl")
+
+
+@app.on_event("startup")
+def startup_event():
+    # Start one runtime per site
+    for site_id, cfg in SITES.items():
+        rt = VisionRuntime(
+            site_id=site_id,
+            video_path=cfg["video_path"],
+            rois=cfg["rois"],
+            resize_w=960,
+            resize_h=540,
+        )
+        rt.start(
+            detect_every_n_frames=2,
+            metrics_every_sec=1.0,
+            recommendation_every_sec=10.0,  # Phase 4 update rate
+        )
+        runtimes[site_id] = rt
+
+
+@app.get("/")
+def root():
+    return {
+        "message": "BharatPravah backend running (multi-video + metrics + recommendation + ML)",
+        "sites": list(SITES.keys()),
+        "ml_model_loaded": forecaster.loaded,
+        "ml_model_error": forecaster.load_error,
+    }
+
+
+def get_runtime_or_404(site_id: str):
+    rt = runtimes.get(site_id)
+    if rt is None:
+        return None, JSONResponse(
+            {"error": f"Unknown site_id '{site_id}'", "valid": list(runtimes.keys())},
+            status_code=404,
+        )
+    return rt, None
+
+
+@app.get("/detections")
+def detections(site_id: str = Query(...)):
+    rt, err = get_runtime_or_404(site_id)
+    if err:
+        return err
+    _, dets = rt.get_latest()
+    return JSONResponse({"site_id": site_id, "detections": dets})
+
+
+@app.get("/metrics")
+def metrics(site_id: str = Query(...)):
+    rt, err = get_runtime_or_404(site_id)
+    if err:
+        return err
+
+    payload = rt.get_latest_metrics_payload()
+    if payload is None:
+        return JSONResponse(
+            {"status": "warming_up", "site_id": site_id, "message": "Collecting initial metrics..."}
+        )
+    return JSONResponse(payload)
+
+
+@app.get("/recommendation")
+def recommendation(site_id: str = Query(...)):
+    rt, err = get_runtime_or_404(site_id)
+    if err:
+        return err
+
+    reco = rt.get_latest_recommendation()
+    if reco is None:
+        return JSONResponse(
+            {"status": "warming_up", "site_id": site_id, "message": "Building first recommendation..."}
+        )
+    return JSONResponse(reco)
+
+
+@app.get("/ml/predict")
+def ml_predict(site_id: str = Query(...)):
+    rt, err = get_runtime_or_404(site_id)
+    if err:
+        return err
+
+    history = rt.get_metrics_history()
+    result = forecaster.predict(history, approaches=("north", "south"))
+    result["site_id"] = site_id
+    return JSONResponse(result)
+
+
+def draw_boxes(frame, dets):
+    for d in dets:
+        x1, y1, x2, y2 = map(int, d["bbox"])
+        label = f'{d["class_name"]} {d["confidence"]:.2f}'
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.putText(
+            frame,
+            label,
+            (x1, max(20, y1 - 10)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 0),
+            2,
+            cv2.LINE_AA,
+        )
+    return frame
+
+
+def mjpeg_detect_generator(site_id: str):
+    rt = runtimes.get(site_id)
+    if rt is None:
+        return
+
+    while True:
+        frame, dets = rt.get_latest()
+        if frame is None:
+            continue
+
+        out = draw_boxes(frame.copy(), dets)
+        ok, jpeg = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if not ok:
+            continue
+
+        yield (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n"
+        )
+
+
+@app.get("/stream/detect")
+def stream_detect(site_id: str = Query(...)):
+    rt, err = get_runtime_or_404(site_id)
+    if err:
+        return err
+    return StreamingResponse(
+        mjpeg_detect_generator(site_id),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/ui", response_class=HTMLResponse)
+def ui():
+    options_html = "".join(
+        [f'<option value="{sid}">{cfg["name"]} ({sid})</option>' for sid, cfg in SITES.items()]
+    )
+
+    html = f"""
+    <html>
+      <head>
+        <title>BharatPravah – Smart Traffic Dashboard</title>
+        <style>
+          body {{ font-family: Arial; margin: 20px; background: #fafafa; }}
+          .grid {{ display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }}
+          .card {{ padding: 14px; border: 1px solid #ddd; border-radius: 10px; background: white; }}
+          img {{ width: 100%; border-radius: 10px; }}
+          .small {{ color: #666; font-size: 13px; }}
+          .row {{ display:flex; gap:12px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }}
+          select {{ padding:8px; border-radius:8px; border:1px solid #ccc; }}
+          .stack {{ display:flex; flex-direction:column; gap:12px; }}
+          ul {{ margin: 6px 0 0 18px; }}
+        </style>
+      </head>
+
+      <body>
+        <h2>BharatPravah – AI-Powered Traffic Intelligence</h2>
+
+        <div class="row">
+          <label><b>Select Intersection:</b></label>
+          <select id="siteSelect">
+            {options_html}
+          </select>
+        </div>
+
+        <div class="small" id="currentSiteLine">Currently viewing: —</div>
+        <div class="small" id="statusLine" style="margin-bottom:14px;">System status: —</div>
+
+        <div class="grid">
+          <div class="card">
+            <p><b>Live Traffic Feed (Computer Vision)</b></p>
+            <img id="streamImg" src="" />
+            <p class="small">Live detections using existing CCTV footage.</p>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <p><b>Current Congestion Metrics</b></p>
+              <div id="metricsBox">Loading…</div>
+            </div>
+
+            <div class="card">
+              <p><b>Recommended Signal Timing</b> <span class="small">(updates every 10s)</span></p>
+              <div id="recoBox">Loading…</div>
+            </div>
+
+            <div class="card">
+              <p><b>ML Forecast – Next 30 Seconds</b></p>
+              <div id="mlBox">Loading…</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <p><b>Demo Notes</b></p>
+          <ul class="small">
+            <li>Prototype uses recorded traffic video for demonstration.</li>
+            <li>All analytics are computed in real time using AI.</li>
+            <li>No additional hardware required (software-only).</li>
+            <li>Designed for Smart City traffic control rooms.</li>
+          </ul>
+        </div>
+
+        <script>
+          const siteSelect = document.getElementById("siteSelect");
+          const streamImg = document.getElementById("streamImg");
+
+          function labelScore(v) {{
+            if (v < 0.30) return "Low";
+            if (v < 0.60) return "Moderate";
+            return "High";
+          }}
+
+          function setSite(siteId) {{
+            streamImg.src = `/stream/detect?site_id=${{siteId}}`;
+            const text = siteSelect.options[siteSelect.selectedIndex].text;
+            document.getElementById("currentSiteLine").innerText =
+              `Currently viewing: ${{text}}`;
+          }}
+
+          async function loadStatusOnce() {{
+            try {{
+              const res = await fetch(`/`);
+              const data = await res.json();
+              document.getElementById("statusLine").innerText =
+                `System status: Running | ML Model Loaded: ${{data.ml_model_loaded ? "Yes" : "No"}}`;
+            }} catch {{
+              document.getElementById("statusLine").innerText = "System status: Unknown";
+            }}
+          }}
+
+          async function refreshMetrics() {{
+            const siteId = siteSelect.value;
+            const res = await fetch(`/metrics?site_id=${{siteId}}`);
+            const data = await res.json();
+            if (data.status === "warming_up") {{
+              document.getElementById("metricsBox").innerText = "Warming up…";
+              return;
+            }}
+
+            let html = "";
+            for (const k in data.metrics) {{
+              const m = data.metrics[k];
+              html += `
+                <div style="margin-bottom:8px;">
+                  <b>${{k.toUpperCase()}}</b><br/>
+                  Vehicles: ${{m.vehicles}}<br/>
+                  Congestion: ${{m.congestion_score.toFixed(2)}} (${{labelScore(m.congestion_score)}})
+                </div>
+              `;
+            }}
+            document.getElementById("metricsBox").innerHTML = html;
+          }}
+
+          async function refreshRecommendation() {{
+            const siteId = siteSelect.value;
+            const res = await fetch(`/recommendation?site_id=${{siteId}}`);
+            const data = await res.json();
+            if (data.status === "warming_up") {{
+              document.getElementById("recoBox").innerText = "Warming up…";
+              return;
+            }}
+
+            let html = `<div>Cycle: <b>${{data.cycle_s}}s</b></div>`;
+            for (const k in data.greens) {{
+              html += `<div>${{k.toUpperCase()}} Green: <b>${{data.greens[k]}}s</b></div>`;
+            }}
+            html += `<div class="small">Reason: ${{data.reason}}</div>`;
+            document.getElementById("recoBox").innerHTML = html;
+          }}
+
+          async function refreshML() {{
+            const siteId = siteSelect.value;
+            const res = await fetch(`/ml/predict?site_id=${{siteId}}`);
+            const data = await res.json();
+            if (data.status !== "ok") {{
+              document.getElementById("mlBox").innerText = "ML model warming up…";
+              return;
+            }}
+
+            const f = data.forecast;
+            document.getElementById("mlBox").innerHTML = `
+              NORTH: <b>${{f.north.toFixed(2)}}</b> (${{labelScore(f.north)}})<br/>
+              SOUTH: <b>${{f.south.toFixed(2)}}</b> (${{labelScore(f.south)}})
+            `;
+          }}
+
+          siteSelect.addEventListener("change", () => {{
+            setSite(siteSelect.value);
+            refreshMetrics();
+            refreshRecommendation();
+            refreshML();
+          }});
+
+          // Init
+          setSite(siteSelect.value);
+          loadStatusOnce();
+          setInterval(refreshMetrics, 1000);
+          setInterval(refreshRecommendation, 2000);
+          setInterval(refreshML, 2000);
+          refreshMetrics();
+          refreshRecommendation();
+          refreshML();
+        </script>
+      </body>
+    </html>
+    """
+    return HTMLResponse(content=html)
+
+
+
+================================================================================
+FILE: backend/metrics.py
+================================================================================
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from collections import deque
+from typing import Dict, List, Tuple, Any
+import time
+
+
+# -----------------------------
+# 1) ROI CONFIG (EDIT THIS!)
+# -----------------------------
+# Format: (x1, y1, x2, y2) in pixels on your resized frame (e.g., 960x540)
+ROIS = {
+    "north": (8, 160, 836, 333),
+    "south": (7, 338, 1156, 576),
+}
+# Only count these detection classes (matches your detector.py naming)
+DEFAULT_KEEP_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle", "person"}
+
+# Congestion score is normalized 0..1 based on density threshold.
+# You will tune this after seeing results. Start here.
+DENSITY_THRESHOLD = 0.00012  # vehicles per pixel^2
+
+
+def roi_area(roi: Tuple[int, int, int, int]) -> int:
+    x1, y1, x2, y2 = roi
+    return max(1, (x2 - x1) * (y2 - y1))
+
+
+def bbox_center(bbox: List[float]) -> Tuple[float, float]:
+    x1, y1, x2, y2 = bbox
+    return (x1 + x2) / 2.0, (y1 + y2) / 2.0
+
+
+def point_in_roi(cx: float, cy: float, roi: Tuple[int, int, int, int]) -> bool:
+    x1, y1, x2, y2 = roi
+    return (x1 <= cx <= x2) and (y1 <= cy <= y2)
+
+
+def assign_detections_to_rois(
+    detections: List[Dict[str, Any]],
+    rois: Dict[str, Tuple[int, int, int, int]] = ROIS,
+    keep_classes: set[str] = DEFAULT_KEEP_CLASSES,
+) -> Dict[str, Dict[str, int]]:
+    """
+    Returns counts per ROI: total vehicles (and ped count separately).
+    We keep it explainable:
+      - vehicles_count: car/bus/truck/motorcycle/bicycle
+      - ped_count: person
+    """
+    counts = {name: {"vehicles": 0, "pedestrians": 0} for name in rois.keys()}
+
+    for d in detections:
+        cls = d.get("class_name", "")
+        if cls not in keep_classes:
+            continue
+
+        cx, cy = bbox_center(d["bbox"])
+
+        for roi_name, roi in rois.items():
+            if point_in_roi(cx, cy, roi):
+                if cls == "person":
+                    counts[roi_name]["pedestrians"] += 1
+                else:
+                    counts[roi_name]["vehicles"] += 1
+                break  # one detection belongs to one ROI
+
+    return counts
+
+
+def compute_metrics_from_counts(
+    counts: Dict[str, Dict[str, int]],
+    rois: Dict[str, Tuple[int, int, int, int]] = ROIS,
+    density_threshold: float = DENSITY_THRESHOLD,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Convert counts into density + normalized congestion score.
+    density = vehicles / roi_area
+    score  = min(1, density / threshold)
+    """
+    metrics: Dict[str, Dict[str, float]] = {}
+
+    for roi_name, c in counts.items():
+        area = roi_area(rois[roi_name])
+        veh = float(c["vehicles"])
+        ped = float(c["pedestrians"])
+
+        density = veh / float(area)
+        score = min(1.0, density / max(1e-9, density_threshold))
+
+        metrics[roi_name] = {
+            "vehicles": veh,
+            "pedestrians": ped,
+            "density": density,
+            "congestion_score": score,
+            "roi_area": float(area),
+        }
+
+    return metrics
+
+
+@dataclass
+class RollingAverager:
+    """
+    Keeps a rolling window of recent counts to smooth the output.
+    Judges prefer stable metrics, not flickering per frame.
+    """
+    window_size: int = 10
+
+    def __post_init__(self):
+        self.buffers: Dict[str, Dict[str, deque]] = {}
+
+    def update(self, counts: Dict[str, Dict[str, int]]):
+        for roi_name, c in counts.items():
+            if roi_name not in self.buffers:
+                self.buffers[roi_name] = {
+                    "vehicles": deque(maxlen=self.window_size),
+                    "pedestrians": deque(maxlen=self.window_size),
+                }
+            self.buffers[roi_name]["vehicles"].append(c["vehicles"])
+            self.buffers[roi_name]["pedestrians"].append(c["pedestrians"])
+
+    def averaged_counts(self) -> Dict[str, Dict[str, int]]:
+        out: Dict[str, Dict[str, int]] = {}
+        for roi_name, buf in self.buffers.items():
+            v = buf["vehicles"]
+            p = buf["pedestrians"]
+            out[roi_name] = {
+                "vehicles": int(round(sum(v) / max(1, len(v)))),
+                "pedestrians": int(round(sum(p) / max(1, len(p)))),
+            }
+        return out
+
+
+def build_metrics_payload(detections, averager, rois, density_threshold=DENSITY_THRESHOLD):
+    counts = assign_detections_to_rois(detections, rois=rois)
+    averager.update(counts)
+    smooth_counts = averager.averaged_counts()
+    metrics = compute_metrics_from_counts(smooth_counts, rois=rois, density_threshold=density_threshold)
+    return {
+        "ts": time.time(),
+        "counts": smooth_counts,
+        "metrics": metrics,
+        "density_threshold": density_threshold,
+        "rois": {k: list(v) for k, v in rois.items()},
+    }
+
+
+================================================================================
+FILE: backend/ml_features.py
+================================================================================
+
+from __future__ import annotations
+from typing import Dict, Any, List, Tuple
+import numpy as np
+
+
+def _extract_series(history: List[Dict[str, Any]], approach: str, key: str) -> np.ndarray:
+    vals = []
+    for h in history:
+        m = h.get("metrics", {}).get(approach, {})
+        vals.append(float(m.get(key, 0.0)))
+    return np.array(vals, dtype=float)
+
+
+def build_feature_vector(
+    history: List[Dict[str, Any]],
+    approaches: Tuple[str, str] = ("north", "south"),
+) -> np.ndarray:
+    """
+    Input: list of payloads (oldest->newest), each having payload["metrics"][approach][...]
+    Output: 1D feature vector suitable for sklearn model.
+    """
+    if len(history) < 12:
+        # need at least ~12 seconds to compute slopes reliably
+        raise ValueError("Not enough history to build features (need >= 12 points).")
+
+    a1, a2 = approaches
+
+    # series
+    s1 = _extract_series(history, a1, "congestion_score")
+    s2 = _extract_series(history, a2, "congestion_score")
+    v1 = _extract_series(history, a1, "vehicles")
+    v2 = _extract_series(history, a2, "vehicles")
+
+    # helper windows
+    def mean_last(x, n): return float(np.mean(x[-n:]))
+    def max_last(x, n): return float(np.max(x[-n:]))
+    def slope_last(x, n):
+        # simple slope: (now - n steps ago)/n
+        return float((x[-1] - x[-n]) / max(1, n))
+
+    feats = [
+        # current congestion
+        float(s1[-1]), float(s2[-1]),
+        # rolling means
+        mean_last(s1, 10), mean_last(s2, 10),
+        mean_last(v1, 10), mean_last(v2, 10),
+        # rolling max vehicles
+        max_last(v1, 10), max_last(v2, 10),
+        # trend/slope
+        slope_last(s1, 10), slope_last(s2, 10),
+        slope_last(v1, 10), slope_last(v2, 10),
+    ]
+
+    return np.array(feats, dtype=float)
+
+
+def build_training_samples(
+    series_payloads: List[Dict[str, Any]],
+    horizon_s: int = 30,
+    lookback_s: int = 60,
+    approaches: Tuple[str, str] = ("north", "south"),
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Converts a whole time series payload list into supervised dataset:
+    X: features from last lookback_s seconds
+    y: average congestion_score over next horizon_s seconds for each approach (2 targets)
+    """
+    # Assume payloads are sampled about 1/sec (your metrics_every_sec=1.0)
+    L = lookback_s
+    H = horizon_s
+    n = len(series_payloads)
+
+    X_list = []
+    y_list = []
+
+    for t in range(L, n - H):
+        hist = series_payloads[t - L:t]  # length L
+        future = series_payloads[t:t + H]  # length H
+
+        x = build_feature_vector(hist, approaches=approaches)
+
+        # targets = future avg congestion score for each approach
+        a1, a2 = approaches
+        y1 = float(np.mean(_extract_series(future, a1, "congestion_score")))
+        y2 = float(np.mean(_extract_series(future, a2, "congestion_score")))
+
+        X_list.append(x)
+        y_list.append([y1, y2])
+
+    if not X_list:
+        raise ValueError("Not enough data to build training samples.")
+
+    return np.vstack(X_list), np.array(y_list, dtype=float)
+
+
+
+================================================================================
+FILE: backend/ml_layer.py
+================================================================================
+
+from __future__ import annotations
+from typing import Dict, Any, List, Optional
+import time
+import os
+import joblib
+import numpy as np
+
+from backend.ml_features import build_feature_vector
+
+
+class CongestionForecaster:
+    def __init__(self, model_path: str = "models/forecaster.pkl"):
+        self.model_path = model_path
+        self.model = None
+        self.loaded = False
+        self.load_error: Optional[str] = None
+        self._try_load()
+
+    def _try_load(self):
+        if not os.path.exists(self.model_path):
+            self.load_error = f"Model not found at {self.model_path}"
+            self.loaded = False
+            return
+        try:
+            self.model = joblib.load(self.model_path)
+            self.loaded = True
+            self.load_error = None
+        except Exception as e:
+            self.loaded = False
+            self.load_error = str(e)
+
+    def predict(self, history_payloads: List[Dict[str, Any]], approaches=("north", "south")) -> Dict[str, Any]:
+        if not self.loaded or self.model is None:
+            return {
+                "status": "model_not_loaded",
+                "message": self.load_error or "Model not loaded.",
+                "ts": time.time(),
+            }
+
+        try:
+            x = build_feature_vector(history_payloads, approaches=approaches)  # shape (F,)
+        except Exception as e:
+            return {
+                "status": "insufficient_history",
+                "message": str(e),
+                "ts": time.time(),
+            }
+
+        # sklearn expects 2D
+        y_pred = self.model.predict(x.reshape(1, -1))  # shape (1, 2)
+        y_pred = np.clip(y_pred[0], 0.0, 1.0)
+
+        return {
+            "status": "ok",
+            "ts": time.time(),
+            "horizon_s": 30,
+            "forecast": {
+                approaches[0]: float(y_pred[0]),
+                approaches[1]: float(y_pred[1]),
+            },
+            "model": type(self.model).__name__,
+        }
+
+
+
+================================================================================
+FILE: backend/site_config.py
+================================================================================
+
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent.parent
+
+SITES = {
+    "blr": {
+        "name": "Bengaluru",
+        "video_path": str(BASE / "data" / "blr.mp4"),
+        "rois": {
+            "north": (8, 160, 836, 333),
+            "south": (7, 338, 1156, 576),
+        },
+    },
+    "delhi": {
+        "name": "Delhi",
+        "video_path": str(BASE / "data" / "delhi.mp4"),
+        "rois": {
+            "north": (11, 31, 950, 278),     # TODO: set using ROI picker
+            "south": (11, 287, 956, 539),   # TODO: set using ROI picker
+        },
+    },
+    "kolkata": {
+        "name": "Kolkata",
+        "video_path": str(BASE / "data" / "kolkata.mp4"),
+        "rois": {
+            "north": (113, 250, 681, 564),     # TODO
+            "south": (683, 200, 1249, 341),   # TODO
+        },
+    },
+}
+
+
+
+================================================================================
+FILE: backend/video_stream.py
+================================================================================
+
+import cv2
+from pathlib import Path
+
+class VideoCamera:
+    def __init__(self, video_path: str, resize_w: int = 960, resize_h: int = 540):
+        self.video_path = str(Path(video_path))
+        self.resize_w = resize_w
+        self.resize_h = resize_h
+
+        self.cap = cv2.VideoCapture(self.video_path)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Cannot open video: {self.video_path}")
+
+    def get_raw_frame(self):
+        ok, frame = self.cap.read()
+        if not ok:
+            # Loop
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = self.cap.read()
+            if not ok:
+                return None
+
+        frame = cv2.resize(frame, (self.resize_w, self.resize_h))
+        return frame
+
+    def release(self):
+        try:
+            self.cap.release()
+        except Exception:
+            pass
+
+
+
+
+
+================================================================================
+FILE: backend/vision_runtime.py
+================================================================================
+
+import threading
+import time
+from collections import deque
+import os
+import csv
+
+from backend.video_stream import VideoCamera
+from backend.detector import YoloDetector
+from backend.metrics import RollingAverager, build_metrics_payload
+from backend.advisor import build_recommendation
+
+
+class VisionRuntime:
+    def __init__(self, site_id: str, video_path: str, rois: dict, resize_w=960, resize_h=540):
+        self.site_id = site_id
+        self.rois = rois
+
+        self.camera = VideoCamera(video_path=video_path, resize_w=resize_w, resize_h=resize_h)
+        self.detector = YoloDetector(model_name="yolov8n.pt", conf=0.35)
+
+        self.lock = threading.Lock()
+        self.latest_frame = None
+        self.latest_detections = []
+
+        # Phase 3 output
+        self.latest_payload = None  # metrics payload
+
+        # Phase 4 output
+        self.latest_recommendation = None  # timing recommendation
+
+        # Phase 3 smoothing
+        self.averager = RollingAverager(window_size=10)
+
+        # Phase 5: keep last ~60 seconds of payloads for ML inference
+        self.metrics_history = deque(maxlen=60)
+
+        # Phase 5: log to CSV (for offline training)
+        self.log_enabled = True
+        self.log_path = os.path.join("data", "logs", f"{self.site_id}.csv")
+        os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+
+        # Write CSV header once
+        if self.log_enabled and not os.path.exists(self.log_path):
+            with open(self.log_path, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow([
+                    "ts", "site_id",
+                    "north_congestion_score", "south_congestion_score",
+                    "north_vehicles", "south_vehicles",
+                    "north_pedestrians", "south_pedestrians",
+                ])
+
+        self.running = False
+
+    def start(
+        self,
+        detect_every_n_frames: int = 2,
+        metrics_every_sec: float = 1.0,
+        recommendation_every_sec: float = 10.0,  # Phase 4 update rate (10s)
+    ):
+        if self.running:
+            return
+        self.running = True
+
+        def loop():
+            frame_count = 0
+            last_metrics_time = 0.0
+            last_reco_time = 0.0
+            last_dets = []
+
+            while self.running:
+                frame = self.camera.get_raw_frame()
+                if frame is None:
+                    time.sleep(0.01)
+                    continue
+
+                frame_count += 1
+
+                # Run detection every N frames
+                if frame_count % detect_every_n_frames == 0:
+                    last_dets = self.detector.detect(frame)
+
+                now = time.time()
+
+                # Store latest frame & detections (for streaming)
+                with self.lock:
+                    self.latest_frame = frame
+                    self.latest_detections = last_dets
+
+                # -------------------------
+                # Phase 3: Metrics payload
+                # -------------------------
+                if (now - last_metrics_time) >= metrics_every_sec:
+                    payload = build_metrics_payload(
+                        last_dets,
+                        averager=self.averager,
+                        rois=self.rois,
+                    )
+                    payload["site_id"] = self.site_id
+
+                    with self.lock:
+                        self.latest_payload = payload
+                        self.metrics_history.append(payload)  # Phase 5 history buffer
+
+                    # Phase 5: Log for training
+                    if self.log_enabled:
+                        try:
+                            m = payload["metrics"]
+                            with open(self.log_path, "a", newline="", encoding="utf-8") as f:
+                                w = csv.writer(f)
+                                w.writerow([
+                                    payload["ts"], self.site_id,
+                                    m["north"]["congestion_score"], m["south"]["congestion_score"],
+                                    m["north"]["vehicles"], m["south"]["vehicles"],
+                                    m["north"]["pedestrians"], m["south"]["pedestrians"],
+                                ])
+                        except Exception:
+                            # Logging should never break runtime
+                            pass
+
+                    last_metrics_time = now
+
+                # -----------------------------------
+                # Phase 4: Recommendation (every 10s)
+                # -----------------------------------
+                if (now - last_reco_time) >= recommendation_every_sec:
+                    with self.lock:
+                        payload = self.latest_payload
+                        prev_reco = self.latest_recommendation
+
+                    if payload is not None:
+                        reco = build_recommendation(
+                            metrics_payload=payload,
+                            prev_reco=prev_reco,
+                            cycle_s=90,
+                            min_green_s=20,
+                            update_every_s=int(recommendation_every_sec),
+                            ped_weight=0.5,
+                            smoothing_alpha=0.3,
+                        )
+                        with self.lock:
+                            self.latest_recommendation = reco
+
+                    last_reco_time = now
+
+                time.sleep(0.01)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    # -------------------------
+    # Getters for API endpoints
+    # -------------------------
+    def get_latest(self):
+        with self.lock:
+            return self.latest_frame, self.latest_detections
+
+    def get_latest_metrics_payload(self):
+        with self.lock:
+            return self.latest_payload
+
+    def get_latest_recommendation(self):
+        with self.lock:
+            return self.latest_recommendation
+
+    def get_metrics_history(self):
+        with self.lock:
+            return list(self.metrics_history)
+
+
+
+================================================================================
+FILE: ml/eval.py
+================================================================================
+
+from __future__ import annotations
+from pathlib import Path
+import pandas as pd
+import numpy as np
+
+# ---------- Config ----------
+LOG_DIR = Path("data") / "logs"
+CYCLE_S = 90
+BASELINE_GREEN_S = 45  # fixed equal split baseline
+MIN_GREEN_S = 20
+UPDATE_EVERY_S = 10    # mimic Phase 4 update interval
+PED_WEIGHT = 0.5
+SMOOTHING_ALPHA = 0.3  # mimic Phase 4 smoothing
+EVAL_WINDOW_S = 300    # 5 minutes; set None to use full file
+# ---------------------------
+
+
+def clamp(x: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, x))
+
+
+def compute_greens_from_demand(d_n: float, d_s: float,
+                              prev_n: float | None,
+                              cycle_s=CYCLE_S,
+                              min_green_s=MIN_GREEN_S,
+                              alpha=SMOOTHING_ALPHA) -> tuple[float, float]:
+    """
+    Phase-4-like (rule-based) greens from demand. Two-phase only: north/south.
+    Includes clamp + smoothing + normalization.
+    """
+    total = d_n + d_s + 1e-9
+    raw_n = (d_n / total) * cycle_s
+    raw_s = cycle_s - raw_n
+
+    # clamp each (then renormalize)
+    max_green = cycle_s - min_green_s
+    raw_n = clamp(raw_n, min_green_s, max_green)
+    raw_s = clamp(raw_s, min_green_s, max_green)
+    s = raw_n + raw_s
+    raw_n = (raw_n / s) * cycle_s
+    raw_s = cycle_s - raw_n
+
+    # smoothing (only on north, south follows by cycle constraint)
+    if prev_n is not None:
+        sm_n = (1 - alpha) * prev_n + alpha * raw_n
+        sm_n = clamp(sm_n, min_green_s, max_green)
+        sm_s = cycle_s - sm_n
+        return sm_n, sm_s
+
+    return raw_n, raw_s
+
+
+def phase8_eval_one(csv_path: Path, window_s: int | None = EVAL_WINDOW_S) -> dict:
+    df = pd.read_csv(csv_path)
+
+    # Ensure required columns exist
+    required = [
+        "ts",
+        "north_congestion_score", "south_congestion_score",
+        "north_vehicles", "south_vehicles",
+        "north_pedestrians", "south_pedestrians",
+    ]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise RuntimeError(f"{csv_path} missing columns: {missing}")
+
+    # Sort by time and optionally crop to a window
+    df = df.sort_values("ts").reset_index(drop=True)
+    if window_s is not None and len(df) > window_s:
+        df = df.tail(window_s).reset_index(drop=True)
+
+    # Convert to numeric safely
+    for c in required:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna(subset=["ts"]).reset_index(drop=True)
+
+    # Demand series
+    df["demand_n"] = df["north_vehicles"] + PED_WEIGHT * df["north_pedestrians"]
+    df["demand_s"] = df["south_vehicles"] + PED_WEIGHT * df["south_pedestrians"]
+
+    # Create “recommended greens” that update every 10s (hold in between)
+    greens_n = np.zeros(len(df), dtype=float)
+    greens_s = np.zeros(len(df), dtype=float)
+
+    prev_n = None
+    last_update_idx = -10**9
+
+    for i in range(len(df)):
+        # Update every UPDATE_EVERY_S rows (metrics logged ~1/sec)
+        if (i - last_update_idx) >= UPDATE_EVERY_S:
+            d_n = float(df.at[i, "demand_n"])
+            d_s = float(df.at[i, "demand_s"])
+            g_n, g_s = compute_greens_from_demand(d_n, d_s, prev_n)
+            prev_n = g_n
+            last_update_idx = i
+            current_gn, current_gs = g_n, g_s
+        greens_n[i] = current_gn
+        greens_s[i] = current_gs
+
+    df["rec_green_n"] = greens_n
+    df["rec_green_s"] = greens_s
+
+    # ---- Metrics for evaluation ----
+    # Baseline waiting proxy (equal green split)
+    # waiting ≈ congestion_score * (cycle/green)
+    df["base_wait_n"] = df["north_congestion_score"] * (CYCLE_S / BASELINE_GREEN_S)
+    df["base_wait_s"] = df["south_congestion_score"] * (CYCLE_S / BASELINE_GREEN_S)
+
+    # BharatPravah waiting proxy using recommended greens
+    df["bp_wait_n"] = df["north_congestion_score"] * (CYCLE_S / df["rec_green_n"])
+    df["bp_wait_s"] = df["south_congestion_score"] * (CYCLE_S / df["rec_green_s"])
+
+    # Average across approaches
+    base_wait = float(((df["base_wait_n"] + df["base_wait_s"]) / 2).mean())
+    bp_wait = float(((df["bp_wait_n"] + df["bp_wait_s"]) / 2).mean())
+
+    # Average congestion score (observation-only; same raw data)
+    # We still report it as “observed level during window”
+    avg_cong = float(((df["north_congestion_score"] + df["south_congestion_score"]) / 2).mean())
+
+    # Improvement percentage
+    wait_impr = (base_wait - bp_wait) / (base_wait + 1e-9) * 100.0
+
+    # Fuel proxy: proportional to idle/waiting
+    fuel_impr = wait_impr
+
+    site_id = str(df["site_id"].iloc[-1]) if "site_id" in df.columns and len(df) else csv_path.stem
+
+    return {
+        "site_id": site_id,
+        "rows_used_sec": int(len(df)),
+        "avg_observed_congestion_score": avg_cong,
+        "baseline_wait_proxy": base_wait,
+        "bharatpravah_wait_proxy": bp_wait,
+        "wait_improvement_pct": wait_impr,
+        "fuel_proxy_improvement_pct": fuel_impr,
+        "cycle_s": CYCLE_S,
+        "baseline_green_s": BASELINE_GREEN_S,
+        "update_every_s": UPDATE_EVERY_S,
+        "min_green_s": MIN_GREEN_S,
+        "ped_weight": PED_WEIGHT,
+    }
+
+
+def main():
+    if not LOG_DIR.exists():
+        raise RuntimeError(f"Log dir not found: {LOG_DIR}")
+
+    csvs = sorted(LOG_DIR.glob("*.csv"))
+    if not csvs:
+        raise RuntimeError(f"No CSV logs found in {LOG_DIR}. Run uvicorn and let it log first.")
+
+    results = []
+    for f in csvs:
+        try:
+            res = phase8_eval_one(f, window_s=EVAL_WINDOW_S)
+            results.append(res)
+        except Exception as e:
+            print(f"[SKIP] {f.name}: {e}")
+
+    if not results:
+        raise RuntimeError("No usable log files to evaluate.")
+
+    out = pd.DataFrame(results)
+    print("\n=== Phase 8 Impact Summary (per site) ===")
+    print(out[[
+        "site_id", "rows_used_sec",
+        "baseline_wait_proxy", "bharatpravah_wait_proxy",
+        "wait_improvement_pct",
+        "avg_observed_congestion_score"
+    ]].to_string(index=False))
+
+    # Overall summary (simple mean)
+    overall = {
+        "sites": int(len(out)),
+        "mean_wait_improvement_pct": float(out["wait_improvement_pct"].mean()),
+        "mean_baseline_wait_proxy": float(out["baseline_wait_proxy"].mean()),
+        "mean_bharatpravah_wait_proxy": float(out["bharatpravah_wait_proxy"].mean()),
+        "mean_observed_congestion_score": float(out["avg_observed_congestion_score"].mean()),
+    }
+
+    print("\n=== Overall (average across evaluated sites) ===")
+    for k, v in overall.items():
+        if isinstance(v, float):
+            print(f"{k}: {v:.3f}")
+        else:
+            print(f"{k}: {v}")
+
+    # Save report
+    report_path = Path("data") / "phase8_report.csv"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(report_path, index=False)
+    print(f"\nSaved per-site report to: {report_path}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+================================================================================
+FILE: ml/train_forecaster.py
+================================================================================
+
+from __future__ import annotations
+import os
+from pathlib import Path
+import pandas as pd
+import numpy as np
+import joblib
+
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error
+
+# We will reconstruct payload-like dicts from CSV rows
+from backend.ml_features import build_training_samples
+
+
+LOG_DIR = Path("data") / "logs"
+MODEL_OUT = Path("models") / "forecaster.pkl"
+
+HORIZON_S = 30
+LOOKBACK_S = 60
+
+def load_payloads_from_csv(csv_path: Path):
+    df = pd.read_csv(csv_path)
+    # expected columns:
+    # ts, site_id,
+    # north_congestion_score, south_congestion_score,
+    # north_vehicles, south_vehicles
+    payloads = []
+    for _, r in df.iterrows():
+        payloads.append({
+            "ts": float(r["ts"]),
+            "site_id": r.get("site_id", ""),
+            "metrics": {
+                "north": {
+                    "congestion_score": float(r["north_congestion_score"]),
+                    "vehicles": float(r["north_vehicles"]),
+                    "pedestrians": float(r.get("north_pedestrians", 0.0)),
+                },
+                "south": {
+                    "congestion_score": float(r["south_congestion_score"]),
+                    "vehicles": float(r["south_vehicles"]),
+                    "pedestrians": float(r.get("south_pedestrians", 0.0)),
+                }
+            }
+        })
+    return payloads
+
+def main():
+    if not LOG_DIR.exists():
+        raise RuntimeError(f"Log directory not found: {LOG_DIR}")
+
+    csv_files = list(LOG_DIR.glob("*.csv"))
+    if not csv_files:
+        raise RuntimeError(f"No CSV logs found in {LOG_DIR}. Run the server and collect logs first.")
+
+    all_payloads = []
+    for f in csv_files:
+        all_payloads.extend(load_payloads_from_csv(f))
+
+    # sort by timestamp (important if you combined multiple files)
+    all_payloads.sort(key=lambda x: x["ts"])
+
+    X, y = build_training_samples(
+        all_payloads,
+        horizon_s=HORIZON_S,
+        lookback_s=LOOKBACK_S,
+        approaches=("north", "south"),
+    )
+
+    # Train/test split
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+    # Multi-output regressor works directly with RandomForestRegressor
+    model = RandomForestRegressor(
+        n_estimators=200,
+        random_state=42,
+        max_depth=12,
+        n_jobs=-1,
+    )
+    model.fit(X_train, y_train)
+
+    pred = model.predict(X_test)
+    mae_n = mean_absolute_error(y_test[:, 0], pred[:, 0])
+    mae_s = mean_absolute_error(y_test[:, 1], pred[:, 1])
+
+    print("Training complete.")
+    print(f"MAE north: {mae_n:.4f}")
+    print(f"MAE south: {mae_s:.4f}")
+
+    MODEL_OUT.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, MODEL_OUT)
+    print(f"Saved model to: {MODEL_OUT}")
+
+if __name__ == "__main__":
+    main()
+
+
+
+================================================================================
+FILE: tools/roi_picker.py
+================================================================================
+
+import cv2
+from pathlib import Path
+
+VIDEO_PATH = Path(r"C:\Users\DELL\Documents\Git Projects\bharatpravah\data\kolkata.mp4")
+
+
+RESIZE_W, RESIZE_H = 960, 540  # MUST match your get_raw_frame resize
+
+drawing = False
+x_start, y_start = -1, -1
+
+def mouse_cb(event, x, y, flags, param):
+    global drawing, x_start, y_start
+    img = param["img"]
+
+    if event == cv2.EVENT_LBUTTONDOWN:
+        drawing = True
+        x_start, y_start = x, y
+
+    elif event == cv2.EVENT_MOUSEMOVE and drawing:
+        temp = img.copy()
+        cv2.rectangle(temp, (x_start, y_start), (x, y), (0, 255, 0), 2)
+        cv2.imshow("ROI Picker", temp)
+
+    elif event == cv2.EVENT_LBUTTONUP:
+        drawing = False
+        x1, y1 = x_start, y_start
+        x2, y2 = x, y
+
+        # normalize so x1<x2 and y1<y2
+        x1, x2 = sorted([x1, x2])
+        y1, y2 = sorted([y1, y2])
+
+        print(f"ROI rectangle: ({x1}, {y1}, {x2}, {y2})")
+
+        # Draw final rectangle on image
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.imshow("ROI Picker", img)
+
+
+def main():
+    cap = cv2.VideoCapture(str(VIDEO_PATH))
+    ok, frame = cap.read()
+    if not ok:
+        raise RuntimeError(f"Cannot read from video: {VIDEO_PATH}")
+
+    frame = cv2.resize(frame, (RESIZE_W, RESIZE_H))
+
+    cv2.imshow("ROI Picker", frame)
+    param = {"img": frame}
+
+    cv2.setMouseCallback("ROI Picker", mouse_cb, param)
+
+    print("Instructions:")
+    print(" - Drag mouse to draw ROI rectangles.")
+    print(" - Each time you release, coords print in terminal.")
+    print(" - Press ESC to exit.")
+
+    while True:
+        key = cv2.waitKey(20) & 0xFF
+        if key == 27:  # ESC
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    main()
+
